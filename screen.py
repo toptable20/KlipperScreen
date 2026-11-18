@@ -7,6 +7,7 @@ import os
 import glob
 import subprocess
 import pathlib
+import re
 import traceback  # noqa
 import locale
 import sys
@@ -79,7 +80,7 @@ def state_execute(callback):
 
 class KlipperScreen(Gtk.Window):
     """ Class for creating a screen for Klipper via HDMI """
-    CAMERA_CROP = (0.18, 0.25, 0.28, 0.48)
+    CAMERA_CROP = (0.28, 0.25, 0.28, 0.51)
     _cur_panels = []
     connecting = False
     connecting_to_printer = None
@@ -189,6 +190,8 @@ class KlipperScreen(Gtk.Window):
             "paused": self.state_printing,
             "printing": self.state_printing,
             "heating": self.state_printing,
+            "print_error": self.state_print_error,
+            "calibration_error": self.state_calibration_error,
             "ready": self.state_ready,
             "startup": self.state_startup,
             "shutdown": self.state_shutdown,
@@ -396,15 +399,32 @@ class KlipperScreen(Gtk.Window):
 
         if "Move out of range" in message:
             axes = ['x', 'y', 'z', 'e']
-            cmd_data = message.split(":")[1].replace("[", "").replace("]", "").strip().split(" ")
-            cmd_dict = {axes[i]: float(cmd_data[i]) for i in range(len(cmd_data)) if cmd_data[i] != ""}
-            poslimits = self.printer.get_poslimits()
-            for axis in axes:
-                if poslimits[axis]['min'] > cmd_dict[axis] or poslimits[axis]['max'] < cmd_dict[axis]:
-                    if axis == 'e':
-                        message = _("Move out of range on extruder : [%(min)s %(max)s]. Cmd : %(cmd)s") % {"min": poslimits[axis]['min'], "max": poslimits[axis]['max'], "cmd": cmd_dict[axis]}
-                    else:
-                        message = _("Move out of range on axis %(axis)s : [%(min)s %(max)s]. Cmd : %(cmd)s") % {"axis": axis.upper(), "min": poslimits[axis]['min'], "max": poslimits[axis]['max'], "cmd": cmd_dict[axis]}
+            match = re.search(r"Move out of range:\s*(.*)", message)
+            if match:
+                values = re.findall(
+                    r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?",
+                    match.group(1))
+                if len(values) >= len(axes):
+                    cmd_values = [float(value) for value in values[:4]]
+                    poslimits = self.printer.get_poslimits()
+                    for axis, value in zip(axes, cmd_values):
+                        limits = poslimits.get(axis, {})
+                        min_pos, max_pos = limits.get('min'), limits.get('max')
+                        if ((min_pos is not None and value < min_pos)
+                                or (max_pos is not None and value > max_pos)):
+                            if axis == 'e':
+                                message = _(
+                                    "Move out of range on extruder : "
+                                    "[%(min)s %(max)s]. Cmd : %(cmd)s") % {
+                                        "min": min_pos, "max": max_pos,
+                                        "cmd": value}
+                            else:
+                                message = _(
+                                    "Move out of range on axis %(axis)s : "
+                                    "[%(min)s %(max)s]. Cmd : %(cmd)s") % {
+                                        "axis": axis.upper(), "min": min_pos,
+                                        "max": max_pos, "cmd": value}
+                            break
         elif "Must home axis" in message:
             parts = message.split(" ")
             axis = parts[3]
@@ -776,6 +796,27 @@ class KlipperScreen(Gtk.Window):
             self.gtk.remove_dialog(dialog)
         self.show_panel('job_status', "job_status", _("Printing"), 2)
 
+    def state_print_error(self):
+        self.close_screensaver()
+        self.base_panel_show_all()
+        for dialog in list(self.dialogs):
+            self.gtk.remove_dialog(dialog)
+        self.camcalib_dialog = None
+        if "job_status" not in self._cur_panels:
+            self.show_panel('job_status', "job_status", _("Print Error"), 2)
+
+    def state_calibration_error(self):
+        self.close_screensaver()
+        self.base_panel_show_all()
+        for dialog in list(self.dialogs):
+            self.gtk.remove_dialog(dialog)
+        self.camcalib_dialog = None
+        if self._cur_panels and self._cur_panels[-1] == "unstructured_preview":
+            return
+        self.show_panel(
+            'unstructured_preview', "unstructured_preview",
+            _("Unstructured Preview"), 2, pop=False)
+
     def state_camcalib(self):
         self.close_screensaver()
         self.base_panel_show_all()
@@ -1080,7 +1121,11 @@ class KlipperScreen(Gtk.Window):
                 if data.startswith("echo: "):
                     self.show_popup_message(data[6:], 1)
                 elif data.startswith("!! "):
-                    self.show_popup_message(data[3:], 3)
+                    # Calibration/print failures are shown once from their
+                    # final print_stats state, which includes the full context.
+                    if self.printer.state not in (
+                            "camcalib", "print_error", "calibration_error"):
+                        self.show_popup_message(data[3:], 3)
                 elif "unknown" in data.lower() and \
                         not ("TESTZ" in data or "MEASURE_AXES_NOISE" in data or "ACCELEROMETER_QUERY" in data):
                     self.show_popup_message(data)

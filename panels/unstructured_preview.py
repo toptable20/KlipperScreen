@@ -125,6 +125,12 @@ class UnstructuredPreviewPanel(ScreenPanel):
         self.refresh()
 
     def activate(self):
+        # Panels are cached and reused by Screen.show_panel(), while calibration
+        # image files are overwritten/added between runs. Refresh the snapshot
+        # and reset navigation so a reopened panel starts with the newest image.
+        self.image_files = self._screen.get_cam_test_images()
+        self.image_index = 0
+        self.show_camera_image()
         if self.preview:
             self.refresh()
             return

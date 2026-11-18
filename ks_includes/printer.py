@@ -126,6 +126,10 @@ class Printer:
         # idle_timeout: Idle, Printing, Ready
         if self.data['webhooks']['state'] == "ready":
             with contextlib.suppress(KeyError):
+                if self.data['print_stats']['state'] == 'calibration_error':
+                    return "calibration_error"
+                if self.data['print_stats']['state'] == 'error':
+                    return "print_error"
                 if self.data['print_stats']['state'] == 'paused':
                     return "paused"
                 if self.data['print_stats']['state'] == 'printing':

@@ -43,7 +43,10 @@ class MorePanel(ScreenPanel):
         super().__init__(screen, title)
         self.printers = self.settings = self.langs = {}
         self.menu = ['settings_menu']
-        options = self._config.get_configurable_options().copy()
+        options = [
+            option for option in self._config.get_configurable_options()
+            if "theme" not in option
+        ]
         # options.append({"printers": {
         #     "name": _("Printer Connections"),
         #     "type": "menu",
