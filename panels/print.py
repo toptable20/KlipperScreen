@@ -111,6 +111,9 @@ class PrintPanel(ScreenPanel):
             self.dir_panels[parent_dir].show_all()
 
     def add_file(self, filepath, show=True):
+        if filepath in self.files:
+            logging.debug("Ignoring duplicate print-list add event for %s", filepath)
+            return False
         fileinfo = self._screen.files.get_file_info(filepath)
         if fileinfo is None:
             return
@@ -346,37 +349,48 @@ class PrintPanel(ScreenPanel):
 
     def delete_file(self, filename):
         directory = os.path.join("gcodes", os.path.dirname(filename)) if os.path.dirname(filename) else "gcodes"
-        if directory not in self.filelist or os.path.basename(filename).startswith("."):
+        basename = os.path.basename(filename)
+        if directory not in self.filelist or basename.startswith("."):
             return
-        try:
-            self.filelist[directory]["files"].pop(self.filelist[directory]["files"].index(os.path.basename(filename)))
-        except Exception as e:
-            logging.exception(e)
+        entry = self.filelist[directory]
+        file_widget = self.files.get(filename)
+        if basename not in entry["files"] and file_widget is None:
+            logging.debug("Ignoring stale print-list delete event for %s", filename)
+            return
+        if basename in entry["files"]:
+            entry["files"].remove(basename)
+
         dir_parts = directory.split(os.sep)
         i = len(dir_parts)
         while i > 1:
             cur_dir = os.path.join(*dir_parts[:i])
-            if len(self.filelist[cur_dir]['directories']) > 0 or len(self.filelist[cur_dir]['files']) > 0:
+            cur_entry = self.filelist.get(cur_dir)
+            if cur_entry is None:
+                break
+            if cur_entry['directories'] or cur_entry['files']:
                 break
             parent_dir = os.path.dirname(cur_dir)
 
             if self.cur_directory == cur_dir:
                 self.change_dir(None, parent_dir)
 
-            del self.filelist[cur_dir]
-            self.filelist[parent_dir]['directories'].pop(self.filelist[parent_dir]['directories'].index(cur_dir))
-            self.dir_panels[parent_dir].remove(self.directories[cur_dir])
-            del self.directories[cur_dir]
-            del self.labels['directories'][cur_dir]
-            self.dir_panels[parent_dir].show_all()
+            self.filelist.pop(cur_dir, None)
+            parent_entry = self.filelist.get(parent_dir)
+            if parent_entry and cur_dir in parent_entry['directories']:
+                parent_entry['directories'].remove(cur_dir)
+            directory_widget = self.directories.pop(cur_dir, None)
+            parent_panel = self.dir_panels.get(parent_dir)
+            if parent_panel is not None and directory_widget is not None:
+                parent_panel.remove(directory_widget)
+                parent_panel.show_all()
+            self.labels.get('directories', {}).pop(cur_dir, None)
             i -= 1
 
-        try:
-            self.dir_panels[directory].remove(self.files[filename])
-        except Exception as e:
-            logging.exception(e)
-        self.dir_panels[directory].show_all()
-        self.files.pop(filename)
+        file_widget = self.files.pop(filename, None)
+        directory_panel = self.dir_panels.get(directory)
+        if directory_panel is not None and file_widget is not None:
+            directory_panel.remove(file_widget)
+            directory_panel.show_all()
 
     def get_file_info_str(self, filename):
 

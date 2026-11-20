@@ -26,10 +26,12 @@ class Printer:
         self.busy = False
         self.tempstore_size = 1200
         self.poslimits = {}
+        self.software_version = "?"
 
         self.setLocalMode = False
 
     def reinit(self, printer_info, data):
+        self.software_version = printer_info.get("software_version", "?")
         self.config = data['configfile']['config']
         self.data = data
         self.devices = {}

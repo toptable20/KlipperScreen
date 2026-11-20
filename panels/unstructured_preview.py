@@ -13,10 +13,9 @@ def create_panel(*args, **kwargs):
 
 
 class UnstructuredPreviewPanel(ScreenPanel):
-    IMAGE_SIZE = 300
-
     def __init__(self, screen, title, preview=False):
         super().__init__(screen, title)
+        self.image_size = screen.CAMTEST_IMAGE_SIZE
         self.preview = preview
         self.image_files = screen.get_cam_test_images()
         self.image_index = 0
@@ -68,10 +67,10 @@ class UnstructuredPreviewPanel(ScreenPanel):
         self.previous_button.connect("clicked", self.previous_image)
         overview.pack_start(self.previous_button, False, False, 0)
         self.image_frame = Gtk.Frame()
-        self.image_frame.set_size_request(self.IMAGE_SIZE, self.IMAGE_SIZE)
+        self.image_frame.set_size_request(self.image_size, self.image_size)
         self.image_overlay = Gtk.Overlay()
         self.image_labels = Gtk.DrawingArea()
-        self.image_labels.set_size_request(self.IMAGE_SIZE, self.IMAGE_SIZE)
+        self.image_labels.set_size_request(self.image_size, self.image_size)
         self.image_labels.set_hexpand(True)
         self.image_labels.set_vexpand(True)
         self.image_labels.connect("draw", self.draw_target_ids)
@@ -103,20 +102,22 @@ class UnstructuredPreviewPanel(ScreenPanel):
         details.pack_start(sequence_row, False, False, 0)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        actions.set_halign(Gtk.Align.CENTER)
-        self.ok_button = self._gtk.Button(None, _("OK"), "color2")
+        actions.set_halign(Gtk.Align.FILL)
+        actions.set_hexpand(True)
+        actions.set_homogeneous(True)
+        self.ok_button = self._gtk.Button(None, _("OK"), "camtest-button")
         self.ok_button.connect("clicked", self.accept_selection)
-        self.ok_button.set_size_request(100, 34)
-        self.ok_button.set_hexpand(False)
+        self.ok_button.set_size_request(-1, 34)
+        self.ok_button.set_hexpand(True)
         self.ok_button.set_vexpand(False)
-        actions.pack_start(self.ok_button, False, False, 0)
-        self.cancel_button = self._gtk.Button(None, _("Cancel"), "color3")
+        actions.pack_start(self.ok_button, True, True, 0)
+        self.cancel_button = self._gtk.Button(None, _("Cancel"), "camtest-button")
         self.cancel_button.connect("clicked", self.cancel_selection)
-        self.cancel_button.set_size_request(100, 34)
-        self.cancel_button.set_hexpand(False)
+        self.cancel_button.set_size_request(-1, 34)
+        self.cancel_button.set_hexpand(True)
         self.cancel_button.set_vexpand(False)
-        actions.pack_start(self.cancel_button, False, False, 0)
-        details.pack_start(actions, False, False, 0)
+        actions.pack_start(self.cancel_button, True, True, 0)
+        details.pack_start(actions, False, True, 0)
         layout.attach(details, 1, 0, 1, 3)
 
         self.content.pack_start(self.status, False, False, 4)
@@ -286,7 +287,7 @@ class UnstructuredPreviewPanel(ScreenPanel):
             crop_y = max(0, min(round(image_height * y_ratio), image_height - crop_h))
             cropped = pixbuf.new_subpixbuf(crop_x, crop_y, crop_w, crop_h)
             cropped = cropped.rotate_simple(GdkPixbuf.PixbufRotation.UPSIDEDOWN)
-            scaled = cropped.scale_simple(self.IMAGE_SIZE, self.IMAGE_SIZE, GdkPixbuf.InterpType.BILINEAR)
+            scaled = cropped.scale_simple(self.image_size, self.image_size, GdkPixbuf.InterpType.BILINEAR)
             self.image_crop = (crop_x, crop_y, crop_w, crop_h)
             self.image_source_size = (image_width, image_height)
             self.image_widget = Gtk.Image.new_from_pixbuf(scaled)

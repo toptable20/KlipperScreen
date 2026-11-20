@@ -42,6 +42,7 @@ class MorePanel(ScreenPanel):
     def __init__(self, screen, title):
         super().__init__(screen, title)
         self.printers = self.settings = self.langs = {}
+        self.version_labels = {}
         self.menu = ['settings_menu']
         options = [
             option for option in self._config.get_configurable_options()
@@ -68,6 +69,19 @@ class MorePanel(ScreenPanel):
                 "name": _("Camera Test Preview"),
                 "type": "camera_preview"
             }})
+
+        options.extend((
+            {"klipperscreen_version": {
+                "name": _("KlipperScreen Version"),
+                "type": "version",
+                "value": getattr(self._screen, "version", None) or "?",
+            }},
+            {"klipper_version": {
+                "name": _("Klipper Version"),
+                "type": "version",
+                "value": getattr(self._printer, "software_version", "?") or "?",
+            }},
+        ))
 
         ps = self._printer.get_stat("print_stats")
         self.remove_calibration = False
@@ -176,6 +190,36 @@ class MorePanel(ScreenPanel):
     def activate(self):
         while len(self.menu) > 1:
             self.unload_menu()
+        self.update_software_versions()
+
+    def update_software_versions(self):
+        klipper_version = getattr(self._printer, "software_version", "?") or "?"
+        try:
+            printer_info = self._screen.apiclient.get_printer_info()
+            result = printer_info.get("result", {}) if printer_info else {}
+            if isinstance(result, dict):
+                response_version = result.get("software_version")
+                if response_version:
+                    klipper_version = response_version
+                    self._printer.software_version = klipper_version
+                    logging.info("printer.info software_version: %s", klipper_version)
+                else:
+                    logging.warning("printer.info has no software_version; response keys: %s",
+                                    sorted(result.keys()))
+            else:
+                logging.warning("printer.info response has no result dictionary")
+        except Exception:
+            logging.exception("Unable to refresh Klipper software version from printer.info")
+
+        versions = {
+            "klipperscreen_version": getattr(self._screen, "version", None) or "?",
+            "klipper_version": klipper_version,
+        }
+        for name, value in versions.items():
+            label = self.version_labels.get(name)
+            if label is not None:
+                label.set_text(value)
+                label.set_tooltip_text(value)
 
     def back(self):
         if len(self.menu) > 1:
@@ -257,6 +301,15 @@ class MorePanel(ScreenPanel):
             scale.set_digits(0)
             scale.connect("button-release-event", self.scale_moved, option['section'], opt_name)
             dev.add(scale)
+        elif option['type'] == "version":
+            version = Gtk.Label(label=option.get('value', '?'))
+            version.set_halign(Gtk.Align.END)
+            version.set_selectable(True)
+            version.set_max_width_chars(24)
+            version.set_ellipsize(Pango.EllipsizeMode.END)
+            version.set_tooltip_text(option.get('value', '?'))
+            dev.add(version)
+            self.version_labels[opt_name] = version
         elif option['type'] == "printer":
             box = Gtk.Box()
             box.set_vexpand(False)
@@ -311,10 +364,13 @@ class MorePanel(ScreenPanel):
             "mesh_point",
             "purge_period"
         ]
+        version_options = ["klipperscreen_version", "klipper_version"]
 
         opts = sorted(list(opt_array), key=lambda x: (
-            priority_list.index(x) if x in priority_list else len(priority_list),
-            opt_array[x]['name'] 
+            priority_list.index(x) if x in priority_list
+            else len(priority_list) + 1 if x in version_options
+            else len(priority_list),
+            version_options.index(x) if x in version_options else opt_array[x]['name']
         ))
         pos = opts.index(opt_name)
 

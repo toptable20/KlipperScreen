@@ -1,5 +1,6 @@
 import logging
 import logging.handlers
+import json
 import os
 import re
 import subprocess
@@ -81,6 +82,15 @@ def get_wireless_interfaces():
 
 
 def get_software_version():
+    version_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), "software_versions.json")
+    try:
+        with open(version_file, encoding="utf-8") as f:
+            version = json.load(f).get("klipperscreen")
+            if version:
+                return str(version)
+    except (OSError, ValueError) as err:
+        logging.debug("Unable to read shared software versions: %s", err)
+
     prog = ('git', '-C', os.path.dirname(__file__), 'describe', '--always',
             '--tags', '--long', '--dirty')
     try:

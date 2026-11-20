@@ -32,7 +32,7 @@ from panels.base_panel import BasePanel
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 setLocalMode = False
-CAMTEST_IMAGE_SIZE = 300
+CAMTEST_IMAGE_SIZE = 600
 
 PRINTER_BASE_STATUS_OBJECTS = [
     'bed_mesh',
@@ -80,7 +80,7 @@ def state_execute(callback):
 
 class KlipperScreen(Gtk.Window):
     """ Class for creating a screen for Klipper via HDMI """
-    CAMERA_CROP = (0.28, 0.25, 0.28, 0.51)
+    CAMERA_CROP = (0.28, 0.21, 0.28, 0.50)
     _cur_panels = []
     connecting = False
     connecting_to_printer = None
@@ -114,6 +114,7 @@ class KlipperScreen(Gtk.Window):
         self.use_dpms = True
         self.apiclient = None
         self.version = version
+        self.CAMTEST_IMAGE_SIZE = CAMTEST_IMAGE_SIZE
         self.dialogs = []
         self.confirm = None
         self.panels_reinit = []
@@ -892,6 +893,8 @@ class KlipperScreen(Gtk.Window):
             return
         
         current_image = self.cam_images[self.cam_current_index]
+        dialog_height = min(self.height, 460)
+        # image_size = min(CAMTEST_IMAGE_SIZE, round(dialog_height * 0.62))
         
         try:
             if current_image is None:
@@ -919,6 +922,7 @@ class KlipperScreen(Gtk.Window):
             text_label.set_markup(f"<small>{os.path.basename(current_image) if current_image else _('Preview')}</small>")
             text_label.set_line_wrap(True)
             text_label.set_halign(Gtk.Align.CENTER)
+            text_label.set_margin_top(15)
             text_label.set_margin_bottom(5)
             
             left_btn = self.gtk.Button("arrow_left", "", style="transparent_arrow", scale=1.3)
@@ -985,7 +989,7 @@ class KlipperScreen(Gtk.Window):
             content_area.set_margin_top(4)
             content_area.set_margin_bottom(4)
             self.cam_dialog.get_action_area().hide()
-            self.cam_dialog.resize(self.width, min(self.height, 460))
+            self.cam_dialog.resize(self.width, dialog_height)
         except Exception as e:
             logging.error(f"Failed to load image: {e}")
             self._show_error_dialog(_("Failed to load image:") + f"\n{str(e)}")

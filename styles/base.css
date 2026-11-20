@@ -71,6 +71,16 @@ button label {
     margin-bottom: 0;
 }
 
+button.camtest-button {
+    color: black;
+    background-color: white;
+    border: .1em solid black;
+    border-radius: .4em;
+    margin: 0;
+    padding: .4em .8em;
+    min-height: 0;
+}
+
 button.reboot {
     border: .4em solid #009384;
     margin: .3em;
