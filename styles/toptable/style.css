@@ -79,6 +79,12 @@ button.basic3:active label {
     color: white;
 }
 
+button.menu_compact {
+    min-width: 5em;
+    padding-left: 0.1em;
+    padding-right: 0.1em;
+}
+
 button.tempbutton {
     border-radius: 0.5em;
     margin: 0;

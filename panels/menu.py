@@ -79,7 +79,8 @@ class MenuPanel(ScreenPanel):
         for i in range(len(self.items)):
             key = list(self.items[i])[0]
             item = self.items[i][key]
-            scale = 1.1 if 12 < len(self.items) <= 16 else None  # hack to fit a 4th row
+            compact_menu = not self._screen.vertical_mode and len(self.items) == 4
+            scale = 1.2 if compact_menu else (1.1 if 12 < len(self.items) <= 16 else None)
             # logging.info(f"Creating menu item: {key}")
             # logging.info(f"Item data: {item}")
 
@@ -90,6 +91,8 @@ class MenuPanel(ScreenPanel):
             style = self._screen.env.from_string(item['style']).render(printer) if item['style'] else None
 
             b = self._gtk.Button(icon, name, f"basic{i}", scale=scale)
+            if compact_menu:
+                b.get_style_context().add_class("menu_compact")
 
             # b.set_size_request(206, 242)
             b.set_hexpand(False)
