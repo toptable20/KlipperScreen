@@ -23,6 +23,10 @@ class NetworkPanel(ScreenPanel):
         self.interface = None
         self.prev_network = None
         self.update_timeout = None
+        self.ip_refresh_timeout = None
+        self.ip_refresh_attempts = 0
+        self.current_ipv4 = None
+        self.current_ipv6 = None
         self.network_interfaces = netifaces.interfaces()
         self.wireless_interfaces = [iface for iface in self.network_interfaces if iface.startswith('w')]
         self.wifi = None
@@ -50,6 +54,9 @@ class NetworkPanel(ScreenPanel):
             else:
                 self.interface = 'lo'
 
+        if self.wifi is not None and self.wireless_interfaces and self.wifi.get_connected_ssid():
+            self.interface = self.wireless_interfaces[0]
+
         res = netifaces.ifaddresses(self.interface)
         if netifaces.AF_INET in res and len(res[netifaces.AF_INET]) > 0:
             ip = res[netifaces.AF_INET][0]['addr']
@@ -62,7 +69,9 @@ class NetworkPanel(ScreenPanel):
         self.labels['interface'].set_text(" %s: %s  " % (_("Interface"), self.interface))
         self.labels['interface'].set_hexpand(True)
         self.labels['ip'] = Gtk.Label()
+        self.labels['ip'].set_text(f"IP: {ip or '--'}  ")
         self.labels['ip'].set_hexpand(True)
+        self.current_ipv4 = ip
         reload_networks = self._gtk.Button("refresh", None, "transparent", .66, image_margin=0)
         reload_networks.connect("clicked", self.reload_networks)
         reload_networks.set_hexpand(False)
@@ -71,9 +80,7 @@ class NetworkPanel(ScreenPanel):
         sbox.set_hexpand(True)
         sbox.set_vexpand(False)
         sbox.add(self.labels['interface'])
-        if ip is not None:
-            self.labels['ip'].set_text(f"IP: {ip}  ")
-            sbox.add(self.labels['ip'])
+        sbox.add(self.labels['ip'])
         sbox.add(reload_networks)
 
         scroll = self._gtk.ScrolledWindow()
@@ -215,7 +222,7 @@ class NetworkPanel(ScreenPanel):
 
     def add_new_network(self, widget, ssid, connect=False):
         self._screen.remove_keyboard()
-        psk = self.labels['network_psk'].get_text()
+        psk = self.labels["network_psk"].get_text()
         result = self.wifi.add_network(ssid, psk)
 
         self.close_add_network()
@@ -225,6 +232,14 @@ class NetworkPanel(ScreenPanel):
                 self.connect_network(widget, ssid, False)
             else:
                 self._screen.show_popup_message(f"Error adding network {ssid}")
+
+    def add_open_network(self, widget, ssid):
+        self._screen.remove_keyboard()
+        result = self.wifi.add_network(ssid, open_network=True)
+        if result:
+            self.connect_network(widget, ssid, False)
+        else:
+            self._screen.show_popup_message(f"Error adding network {ssid}")
 
     def back(self):
         if self.show_add:
@@ -260,37 +275,71 @@ class NetworkPanel(ScreenPanel):
 
     def connected_callback(self, ssid, prev_ssid):
         logging.info("Now connected to a new network")
+        if ssid is not None and self.wireless_interfaces:
+            self.interface = self.wireless_interfaces[0]
+            self.labels["interface"].set_text(" %s: %s  " % (_("Interface"), self.interface))
         if ssid is not None:
             self.remove_network(ssid)
         if prev_ssid is not None:
             self.remove_network(prev_ssid)
 
         self.check_missing_networks()
+        self._start_ip_refresh()
+
+    def _start_ip_refresh(self):
+        if self.ip_refresh_timeout is not None:
+            GLib.source_remove(self.ip_refresh_timeout)
+            self.ip_refresh_timeout = None
+        self.ip_refresh_attempts = 0
+        if self._update_ip_address():
+            return
+        self.ip_refresh_timeout = GLib.timeout_add(500, self._retry_ip_refresh)
+
+    def _retry_ip_refresh(self):
+        self.ip_refresh_attempts += 1
+        if self._update_ip_address() or self.ip_refresh_attempts >= 30:
+            self.ip_refresh_timeout = None
+            return False
+        return True
+
+    def _update_ip_address(self):
+        try:
+            addresses = netifaces.ifaddresses(self.interface)
+        except (OSError, ValueError):
+            addresses = {}
+        ipv4_addresses = addresses.get(netifaces.AF_INET, [])
+        ipv6_addresses = addresses.get(netifaces.AF_INET6, [])
+        self.current_ipv4 = ipv4_addresses[0].get("addr") if ipv4_addresses else None
+        self.current_ipv6 = (
+            ipv6_addresses[0].get("addr", "").split("%")[0] if ipv6_addresses else None
+        )
+        shown_ip = self.current_ipv4 or self.current_ipv6 or "--"
+        if "ip" in self.labels:
+            self.labels["ip"].set_text(f"IP: {shown_ip}  ")
+        return bool(self.current_ipv4)
 
     def connect_network(self, widget, ssid, showadd=True):
-
         snets = self.wifi.get_supplicant_networks()
-        isdef = False
-        for netid, net in snets.items():
-            if net['ssid'] == ssid:
-                isdef = True
-                break
+        isdef = any(net["ssid"] == ssid for net in snets.values())
 
         if not isdef:
-            if showadd:
+            netinfo = self.wifi.get_network_info(ssid) or {}
+            if netinfo.get("open", False):
+                self.add_open_network(widget, ssid)
+            elif showadd:
                 self.show_add_network(widget, ssid)
             return
-        self.prev_network = self.wifi.get_connected_ssid()
 
+        self.prev_network = self.wifi.get_connected_ssid()
         buttons = [
             {"name": _("Close"), "response": Gtk.ResponseType.CANCEL}
         ]
 
         scroll = self._gtk.ScrolledWindow()
-        self.labels['connecting_info'] = Gtk.Label(_("Starting WiFi Association"))
-        self.labels['connecting_info'].set_halign(Gtk.Align.START)
-        self.labels['connecting_info'].set_valign(Gtk.Align.START)
-        scroll.add(self.labels['connecting_info'])
+        self.labels["connecting_info"] = Gtk.Label(_("Starting WiFi Association"))
+        self.labels["connecting_info"].set_halign(Gtk.Align.START)
+        self.labels["connecting_info"].set_valign(Gtk.Align.START)
+        scroll.add(self.labels["connecting_info"])
         dialog = self._gtk.Dialog(self._screen, buttons, scroll, self._gtk.remove_dialog)
         dialog.set_title(_("Starting WiFi Association"))
         action_area = dialog.get_action_area()
@@ -372,38 +421,35 @@ class NetworkPanel(ScreenPanel):
         self.show_add = True
 
     def update_all_networks(self):
+        self._update_ip_address()
         for network in list(self.networks):
             self.update_network_info(network)
         return True
 
     def update_network_info(self, ssid):
-
         info = freq = encr = chan = lvl = ipv4 = ipv6 = ""
 
         if ssid not in list(self.networks) or ssid not in self.labels['networks']:
             logging.info(f"Unknown SSID {ssid}")
             return
-        netinfo = self.wifi.get_network_info(ssid)
-        if "connected" in netinfo:
-            connected = netinfo['connected']
-        else:
-            connected = False
+        netinfo = self.wifi.get_network_info(ssid) or {}
+        connected = netinfo.get('connected', False)
 
         if connected or self.wifi.get_connected_ssid() == ssid:
             stream = os.popen('hostname -f')
             hostname = stream.read().strip()
-            ifadd = netifaces.ifaddresses(self.interface)
-            if netifaces.AF_INET in ifadd and len(ifadd[netifaces.AF_INET]) > 0:
-                ipv4 = f"<b>IPv4:</b> {ifadd[netifaces.AF_INET][0]['addr']} "
-                self.labels['ip'].set_text(f"IP: {ifadd[netifaces.AF_INET][0]['addr']}  ")
-            if netifaces.AF_INET6 in ifadd and len(ifadd[netifaces.AF_INET6]) > 0:
-                ipv6 = f"<b>IPv6:</b> {ifadd[netifaces.AF_INET6][0]['addr'].split('%')[0]} "
+            self._update_ip_address()
+            if self.current_ipv4:
+                ipv4 = f"<b>IPv4:</b> {self.current_ipv4} "
+            if self.current_ipv6:
+                ipv6 = f"<b>IPv6:</b> {self.current_ipv6} "
             info = '<b>' + _("Hostname") + f':</b> {hostname}\n{ipv4}\n{ipv6}\n'
         elif "psk" in netinfo:
             info = _("Password saved")
-        if "encryption" in netinfo:
-            if netinfo['encryption'] != "off":
-                encr = netinfo['encryption'].upper()
+        if netinfo.get("open", False):
+            encr = _("Open")
+        elif netinfo.get("encryption", "off") != "off":
+            encr = netinfo["encryption"].upper()
         if "frequency" in netinfo:
             freq = "2.4 GHz" if netinfo['frequency'][0:1] == "2" else "5 Ghz"
         if "channel" in netinfo:
@@ -415,17 +461,11 @@ class NetworkPanel(ScreenPanel):
         self.labels['networks'][ssid]['info'].show_all()
 
     def update_single_network_info(self):
-
         stream = os.popen('hostname -f')
         hostname = stream.read().strip()
-        ifadd = netifaces.ifaddresses(self.interface)
-        ipv4 = ""
-        ipv6 = ""
-        if netifaces.AF_INET in ifadd and len(ifadd[netifaces.AF_INET]) > 0:
-            ipv4 = f"<b>IPv4:</b> {ifadd[netifaces.AF_INET][0]['addr']} "
-            self.labels['ip'].set_text(f"IP: {ifadd[netifaces.AF_INET][0]['addr']}  ")
-        if netifaces.AF_INET6 in ifadd and len(ifadd[netifaces.AF_INET6]) > 0:
-            ipv6 = f"<b>IPv6:</b> {ifadd[netifaces.AF_INET6][0]['addr'].split('%')[0]} "
+        self._update_ip_address()
+        ipv4 = f"<b>IPv4:</b> {self.current_ipv4} " if self.current_ipv4 else ""
+        ipv6 = f"<b>IPv6:</b> {self.current_ipv6} " if self.current_ipv6 else ""
         connected = (
             f'<b>{self.interface}</b>\n\n'
             f'<small><b>' + _("Connected") + f'</b></small>\n'
@@ -447,6 +487,7 @@ class NetworkPanel(ScreenPanel):
 
     def activate(self):
         if self.initialized:
+            self._update_ip_address()
             self.reload_networks()
             if self.update_timeout is None:
                 if self.wifi is not None and self.wifi.initialized:
@@ -458,3 +499,6 @@ class NetworkPanel(ScreenPanel):
         if self.update_timeout is not None:
             GLib.source_remove(self.update_timeout)
             self.update_timeout = None
+        if self.ip_refresh_timeout is not None:
+            GLib.source_remove(self.ip_refresh_timeout)
+            self.ip_refresh_timeout = None

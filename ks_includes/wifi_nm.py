@@ -144,39 +144,29 @@ class WifiManager:
             for cb in self._callbacks[cb_type]:
                 GLib.idle_add(cb, msg)
 
-    def add_network(self, ssid, psk):
-        aps = self._visible_networks_by_ssid()
-        if ssid in aps:
-            ap = aps[ssid]
-        new_connection = {
-            '802-11-wireless': {
-                'mode': 'infrastructure',
-                'security': '802-11-wireless-security',
-                'ssid': ssid
-            },
-            '802-11-wireless-security': {
-                'auth-alg': 'open',
-                'key-mgmt': 'wpa-psk',
-                'psk': psk
-            },
-            'connection': {
-                'id': ssid,
-                'type': '802-11-wireless',
-                'uuid': str(uuid.uuid4())
-            },
-            'ipv4': {
-                'method': 'auto'
-            },
-            'ipv6': {
-                'method': 'auto'
-            }
+    def add_network(self, ssid, psk=None, open_network=False):
+        wireless = {"mode": "infrastructure", "ssid": ssid}
+        settings = {
+            "802-11-wireless": wireless,
+            "connection": {"id": ssid, "type": "802-11-wireless", "uuid": str(uuid.uuid4())},
+            "ipv4": {"method": "auto"},
+            "ipv6": {"method": "auto"},
         }
+        if not open_network:
+            if not psk:
+                self.callback("popup", _("A password is required for this network"))
+                return False
+            wireless["security"] = "802-11-wireless-security"
+            settings["802-11-wireless-security"] = {
+                "auth-alg": "open", "key-mgmt": "wpa-psk", "psk": psk
+            }
         try:
-            NetworkManager.Settings.AddConnection(new_connection)
+            NetworkManager.Settings.AddConnection(settings)
         except dbus.exceptions.DBusException as e:
-            msg = _("Invalid password") if "802-11-wireless-security.psk" in e else f"{e}"
+            msg = _("Invalid password") if "802-11-wireless-security.psk" in str(e) else f"{e}"
             self.callback("popup", msg)
             logging.info(f"Error adding network {e}")
+            return False
         self._update_known_connections()
         return True
 
@@ -222,24 +212,28 @@ class WifiManager:
         if ssid not in self.path_by_ssid:
             logging.warning(f"SSID '{ssid}' not in path_by_ssid yet")
             return None
+
         netinfo = {"connected": False}
         if ssid in self.known_networks:
             con = self.known_networks[ssid]
             with contextlib.suppress(NetworkManager.ObjectVanished):
                 settings = con.GetSettings()
-                if settings and '802-11-wireless' in settings:
+                if settings and "802-11-wireless" in settings:
                     netinfo.update({
-                        "ssid": settings['802-11-wireless']['ssid'],
-                        "connected": self.get_connected_ssid() == ssid
+                        "ssid": settings["802-11-wireless"]["ssid"],
+                        "connected": self.get_connected_ssid() == ssid,
                     })
-        if ssid not in self.path_by_ssid:
-            logging.warning(f"SSID '{ssid}' not in path_by_ssid yet")
-            return None
+
         path = self.path_by_ssid[ssid]
-        aps = self.visible_networks
-        if path in aps:
-            ap = aps[path]
+        ap = self.visible_networks.get(path)
+        if ap is not None:
             with contextlib.suppress(NetworkManager.ObjectVanished):
+                security_flags = int(ap.WpaFlags) | int(ap.RsnFlags)
+                privacy = bool(int(ap.Flags) & NetworkManager.NM_802_11_AP_FLAGS_PRIVACY)
+                encryption = self._get_encryption(security_flags)
+                open_network = not privacy and security_flags == 0
+                if not encryption and not open_network:
+                    encryption = "WEP" if privacy else _("Secured")
                 netinfo.update({
                     "mac": ap.HwAddress,
                     "channel": WifiChannels.lookup(str(ap.Frequency))[1],
@@ -248,8 +242,9 @@ class WifiManager:
                     "flags": ap.Flags,
                     "ssid": ssid,
                     "connected": self._get_connected_ap() == ap,
-                    "encryption": self._get_encryption(ap.RsnFlags),
-                    "signal_level_dBm": str(ap.Strength)
+                    "encryption": encryption or "off",
+                    "open": open_network,
+                    "signal_level_dBm": str(ap.Strength),
                 })
         return netinfo
 
@@ -271,6 +266,12 @@ class WifiManager:
             encryption += "WPA-PSK "
         if flags & NetworkManager.NM_802_11_AP_SEC_KEY_MGMT_802_1X:
             encryption += "802.1x "
+        if flags & NetworkManager.NM_802_11_AP_SEC_KEY_MGMT_SAE:
+            encryption += "WPA3-SAE "
+        if flags & NetworkManager.NM_802_11_AP_SEC_KEY_MGMT_OWE:
+            encryption += "OWE "
+        if flags & NetworkManager.NM_802_11_AP_SEC_KEY_MGMT_OWE_TM:
+            encryption += "OWE-TRANSITION "
         return encryption.strip()
 
     def get_networks(self):

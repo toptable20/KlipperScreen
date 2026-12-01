@@ -62,33 +62,33 @@ class WifiManager:
         if name in self._callbacks and callback not in self._callbacks[name]:
             self._callbacks[name].append(callback)
 
-    def add_network(self, ssid, psk):
+    def add_network(self, ssid, psk=None, open_network=False):
         for netid in list(self.supplicant_networks):
-            if self.supplicant_networks[netid]['ssid'] == ssid:
-                # Modify network
-                return
-
-        # TODO: Add wpa_cli error checking
-        network_id = self.wpa_cli("ADD_NETWORK")
-        commands = [
-            f'ENABLE_NETWORK {network_id}',
-            'SET_NETWORK %s ssid "%s"' % (network_id, ssid.replace('"', '\"')),
-            'SET_NETWORK %s psk "%s"' % (network_id, psk.replace('"', '\"'))
-        ]
-
+            if self.supplicant_networks[netid]["ssid"] == ssid:
+                return True
+        if not open_network and not psk:
+            self.callback("popup", _("A password is required for this network"))
+            return False
+        network_id = self.wpa_cli("ADD_NETWORK").strip()
+        if not network_id.isdigit():
+            logging.info(f"Error adding WiFi network: {network_id}")
+            return False
+        escaped_ssid = ssid.replace('"', '\\"')
+        commands = [f'SET_NETWORK {network_id} ssid "{escaped_ssid}"']
+        if open_network:
+            commands.append(f"SET_NETWORK {network_id} key_mgmt NONE")
+        else:
+            escaped_psk = psk.replace('"', '\\"')
+            commands.extend((
+                f"SET_NETWORK {network_id} key_mgmt WPA-PSK",
+                f'SET_NETWORK {network_id} psk "{escaped_psk}"',
+            ))
+        commands.append(f"ENABLE_NETWORK {network_id}")
         self.wpa_cli_batch(commands)
-
         self.read_wpa_supplicant()
-        netid = None
-        for i in list(self.supplicant_networks):
-            if self.supplicant_networks[i]['ssid'] == ssid:
-                netid = i
-                break
-
-        if netid is None:
+        if not any(net["ssid"] == ssid for net in self.supplicant_networks.values()):
             logging.info("Error adding network")
             return False
-
         self.save_wpa_conf()
         return True
 
@@ -245,8 +245,13 @@ class WifiManager:
                     net['encryption'] = "WPA"
                 elif "WEP" in net['flags']:
                     net['encryption'] = "WEP"
+                elif "OWE" in net['flags']:
+                    net['encryption'] = "OWE"
+                elif "SAE" in net['flags']:
+                    net['encryption'] = "WPA3-SAE"
                 else:
                     net['encryption'] = "off"
+                net['open'] = net['encryption'] == "off"
 
                 aps.append(net)
 
