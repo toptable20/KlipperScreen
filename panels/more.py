@@ -344,6 +344,86 @@ class MorePanel(ScreenPanel):
         else:
             confirmation = _("Update %(component)s from %(current)s to %(remote)s?") % {
                 "component": component_name, "current": current, "remote": remote}
+        self._show_update_confirmation(
+            component, remote, result["remote_commit"], confirmation)
+
+    def on_usb_update_button(self, _widget, component):
+        if self.update_checking or self.update_in_progress:
+            return
+        if self._printer.state in ("printing", "paused", "heating", "busy") or self._printer.busy:
+            self._screen.show_popup_message(
+                _("Stop the print before updating software"), level=2)
+            return
+        install_path = (self.klipper_path if component == "klipper"
+                        else self.software_updater.klipperscreen_path)
+        if component == "klipper" and not install_path:
+            self._screen.show_popup_message(
+                _("Klipper installation path is unavailable"), level=2)
+            return
+
+        packages = self.software_updater.find_usb_update_archives(component)
+        if not packages:
+            mount_errors = getattr(self.software_updater, "last_usb_mount_errors", [])
+            if mount_errors:
+                message = _("USB was detected but could not be mounted")
+                message += ":\n" + mount_errors[0]
+            else:
+                message = _("No matching update ZIP found on USB")
+            self._screen.show_popup_message(message, level=2)
+            return
+
+        dialog = Gtk.Dialog(
+            title=_("Select update ZIP"), transient_for=self._screen,
+            flags=Gtk.DialogFlags.MODAL)
+        dialog.set_default_size(640, 380)
+        dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(_("Open"), Gtk.ResponseType.OK)
+        package_list = Gtk.ListBox()
+        package_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        package_rows = []
+        for package in packages:
+            manifest = package["manifest"]
+            row = Gtk.ListBoxRow()
+            row.archive_path = package["path"]
+            label = Gtk.Label(
+                label="%s  (%s)" % (os.path.basename(package["path"]),
+                                    manifest["version"]))
+            label.set_halign(Gtk.Align.START)
+            label.set_margin_start(12)
+            label.set_margin_end(12)
+            label.set_margin_top(10)
+            label.set_margin_bottom(10)
+            label.set_tooltip_text(package["path"])
+            row.add(label)
+            package_list.add(row)
+            package_rows.append(row)
+        package_list.select_row(package_rows[0])
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(package_list)
+        scroll.set_margin_start(12)
+        scroll.set_margin_end(12)
+        scroll.set_margin_top(12)
+        scroll.set_margin_bottom(12)
+        dialog.get_content_area().pack_start(scroll, True, True, 0)
+        dialog.show_all()
+        response = dialog.run()
+        selected_row = package_list.get_selected_row()
+        archive_path = (selected_row.archive_path
+                        if response == Gtk.ResponseType.OK and selected_row else None)
+        dialog.destroy()
+        if archive_path is None:
+            return
+
+        manifest = self.software_updater.inspect_update_archive(archive_path, component)
+        component_name = "KlipperScreen" if component == "klipperscreen" else "Klipper"
+        confirmation = _("Install %(component)s version %(version)s from USB?") % {
+            "component": component_name, "version": manifest["version"]}
+        self._show_update_confirmation(
+            component, manifest["version"], None, confirmation, archive_path)
+
+    def _show_update_confirmation(self, component, version, commit, confirmation,
+                                  archive_path=None):
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.update_message_label = Gtk.Label(label=confirmation)
         self.update_message_label.set_line_wrap(True)
@@ -360,7 +440,7 @@ class MorePanel(ScreenPanel):
         ]
         self.update_dialog = self._gtk.Dialog(
             self._screen, buttons, content, self.confirm_software_update,
-            component, remote, result["remote_commit"])
+            component, version, commit, archive_path)
         self.update_dialog.set_title(_("Software Update"))
         self.update_dialog.connect("delete-event", self._update_dialog_delete_event)
 
@@ -387,7 +467,7 @@ class MorePanel(ScreenPanel):
         return False
 
     def confirm_software_update(self, dialog, response_id, component,
-                                remote_version, remote_commit):
+                                remote_version, remote_commit, archive_path=None):
         if response_id != Gtk.ResponseType.OK:
             self._gtk.remove_dialog(dialog)
             self._clear_update_dialog()
@@ -421,7 +501,8 @@ class MorePanel(ScreenPanel):
                 result = self.software_updater.install_update(
                     component, install_path, remote_version, remote_commit,
                     lambda stage, fraction: GLib.idle_add(
-                        self._set_update_progress, stage, fraction))
+                        self._set_update_progress, stage, fraction),
+                    source_archive_path=archive_path)
                 GLib.idle_add(self._software_update_finished, result, None)
             except Exception as exc:
                 logging.exception("Failed to install %s update", component)
@@ -584,6 +665,11 @@ class MorePanel(ScreenPanel):
             component = option.get("component")
             update_button.connect("clicked", self.on_software_update_button, component)
             version_box.pack_start(update_button, False, False, 0)
+            usb_button = self._gtk.Button(label="USB", style="transparent")
+            usb_button.set_size_request(72, -1)
+            usb_button.set_can_focus(False)
+            usb_button.connect("clicked", self.on_usb_update_button, component)
+            version_box.pack_start(usb_button, False, False, 0)
             dev.add(version_box)
             self.version_labels[opt_name] = version
             self.update_buttons[component] = update_button
