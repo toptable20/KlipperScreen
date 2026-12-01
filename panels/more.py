@@ -50,6 +50,9 @@ class MorePanel(ScreenPanel):
         self.klipper_path = None
         self.update_checking = False
         self.update_in_progress = False
+        self.update_dialog = None
+        self.update_message_label = None
+        self.update_progress_bar = None
         self.software_updater = SoftwareUpdater(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.menu = ['settings_menu']
@@ -246,6 +249,7 @@ class MorePanel(ScreenPanel):
             "klipperscreen": str(getattr(self._screen, "version", "?") or "?"),
             "klipper": str(getattr(self._printer, "software_version", "?") or "?"),
         }
+        logging.info("Checking custom updates with local versions: %s", local_versions)
 
         def check_worker():
             try:
@@ -271,6 +275,13 @@ class MorePanel(ScreenPanel):
 
         self.update_states = results
         for component, result in results.items():
+            logging.info(
+                "Custom update result %s: current=%s remote=%s reason=%s "
+                "available=%s installed_commit=%s remote_commit=%s",
+                component, result["current"], result["remote"], result["reason"],
+                result["available"], result.get("installed_commit", "?"),
+                (result.get("remote_commit") or "?")[:12],
+            )
             button = self.update_buttons.get(component)
             if button is None:
                 continue
@@ -294,6 +305,9 @@ class MorePanel(ScreenPanel):
                     elif result["reason"] == "branch_changed":
                         tooltip += "\nrelease: %s" % result["remote_commit"][:12]
                     label.set_tooltip_text(tooltip)
+            elif result["reason"] == "remote_version_older":
+                button.set_label(_("Local newer"))
+                button.set_sensitive(False)
             else:
                 button.set_label(_("Latest"))
                 button.set_sensitive(True)
@@ -330,22 +344,53 @@ class MorePanel(ScreenPanel):
         else:
             confirmation = _("Update %(component)s from %(current)s to %(remote)s?") % {
                 "component": component_name, "current": current, "remote": remote}
-        message = Gtk.Label(label=confirmation)
-        message.set_line_wrap(True)
-        message.set_margin_start(12)
-        message.set_margin_end(12)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.update_message_label = Gtk.Label(label=confirmation)
+        self.update_message_label.set_line_wrap(True)
+        self.update_message_label.set_margin_start(12)
+        self.update_message_label.set_margin_end(12)
+        self.update_progress_bar = Gtk.ProgressBar()
+        self.update_progress_bar.set_show_text(True)
+        self.update_progress_bar.set_text(_("Waiting"))
+        content.pack_start(self.update_message_label, True, True, 0)
+        content.pack_start(self.update_progress_bar, False, False, 0)
         buttons = [
             {"name": _("Update"), "response": Gtk.ResponseType.OK},
             {"name": _("Cancel"), "response": Gtk.ResponseType.CANCEL},
         ]
-        dialog = self._gtk.Dialog(
-            self._screen, buttons, message, self.confirm_software_update,
-            component, remote)
-        dialog.set_title(_("Software Update"))
+        self.update_dialog = self._gtk.Dialog(
+            self._screen, buttons, content, self.confirm_software_update,
+            component, remote, result["remote_commit"])
+        self.update_dialog.set_title(_("Software Update"))
+        self.update_dialog.connect("delete-event", self._update_dialog_delete_event)
 
-    def confirm_software_update(self, dialog, response_id, component, remote_version):
-        self._gtk.remove_dialog(dialog)
+    def _update_dialog_delete_event(self, _dialog, _event):
+        return self.update_in_progress
+
+    def _set_update_progress(self, stage, fraction):
+        if self.update_progress_bar is None:
+            return False
+        stage_labels = {
+            "download": _("Downloading update"),
+            "extract": _("Preparing update files"),
+            "install": _("Installing update files"),
+            "finalize": _("Finishing update"),
+        }
+        label = stage_labels.get(stage, stage)
+        if fraction is None:
+            self.update_progress_bar.pulse()
+            self.update_progress_bar.set_text(label)
+        else:
+            fraction = max(0.0, min(1.0, fraction))
+            self.update_progress_bar.set_fraction(fraction)
+            self.update_progress_bar.set_text("%s — %d%%" % (label, int(fraction * 100)))
+        return False
+
+    def confirm_software_update(self, dialog, response_id, component,
+                                remote_version, remote_commit):
         if response_id != Gtk.ResponseType.OK:
+            self._gtk.remove_dialog(dialog)
+            self._clear_update_dialog()
             return
         if component == "klipper":
             install_path = self.klipper_path
@@ -359,13 +404,24 @@ class MorePanel(ScreenPanel):
         self.update_in_progress = True
         for button in self.update_buttons.values():
             button.set_sensitive(False)
-        self._screen.show_popup_message(
-            _("Downloading and installing update, please wait..."), level=1)
+        for response in (Gtk.ResponseType.OK, Gtk.ResponseType.CANCEL):
+            action_button = dialog.get_widget_for_response(response)
+            if action_button is not None:
+                action_button.set_sensitive(False)
+        if self.update_message_label is not None:
+            self.update_message_label.set_text(
+                _("Updating %(component)s to %(version)s. Please wait.") % {
+                    "component": "KlipperScreen" if component == "klipperscreen" else "Klipper",
+                    "version": remote_version,
+                })
+        self._set_update_progress("download", 0.0)
 
         def update_worker():
             try:
                 result = self.software_updater.install_update(
-                    component, install_path, remote_version)
+                    component, install_path, remote_version, remote_commit,
+                    lambda stage, fraction: GLib.idle_add(
+                        self._set_update_progress, stage, fraction))
                 GLib.idle_add(self._software_update_finished, result, None)
             except Exception as exc:
                 logging.exception("Failed to install %s update", component)
@@ -374,29 +430,61 @@ class MorePanel(ScreenPanel):
         threading.Thread(target=update_worker, daemon=True).start()
 
     def _software_update_finished(self, result, error):
-        self.update_in_progress = False
-        self._screen.close_popup_message()
         if error:
+            self.update_in_progress = False
             logging.error("Software update failed: %s", error)
             for button in self.update_buttons.values():
                 button.set_sensitive(True)
-            self._screen.show_popup_message(
-                _("Software update failed") + ": " + error, level=2)
+            if self.update_message_label is not None:
+                self.update_message_label.set_text(
+                    _("Software update failed") + ":\n" + error)
+            if self.update_progress_bar is not None:
+                self.update_progress_bar.set_fraction(0.0)
+                self.update_progress_bar.set_text(_("Failed"))
+            if self.update_dialog is not None:
+                update_button = self.update_dialog.get_widget_for_response(Gtk.ResponseType.OK)
+                close_button = self.update_dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)
+                if update_button is not None:
+                    update_button.hide()
+                if close_button is not None:
+                    close_button.set_label(_("Close"))
+                    close_button.set_sensitive(True)
             return False
 
         component = result["component"]
         version = result["version"]
-        self._screen.show_popup_message(
-            _("Updated %(component)s to %(version)s") % {
-                "component": "KlipperScreen" if component == "klipperscreen" else "Klipper",
-                "version": version,
-            }, level=1)
+        if self.update_message_label is not None:
+            self.update_message_label.set_text(
+                _("Updated %(component)s to %(version)s. Restarting...") % {
+                    "component": "KlipperScreen" if component == "klipperscreen" else "Klipper",
+                    "version": version,
+                })
+        self._set_update_progress("finalize", 1.0)
+        if self.update_dialog is not None:
+            cancel_button = self.update_dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)
+            update_button = self.update_dialog.get_widget_for_response(Gtk.ResponseType.OK)
+            if cancel_button is not None:
+                cancel_button.hide()
+            if update_button is not None:
+                update_button.hide()
+        GLib.timeout_add_seconds(2, self._restart_after_software_update, component)
+        return False
+
+    def _clear_update_dialog(self):
+        self.update_dialog = None
+        self.update_message_label = None
+        self.update_progress_bar = None
+
+    def _restart_after_software_update(self, component):
+        self.update_in_progress = False
+        if self.update_dialog is not None:
+            self._gtk.remove_dialog(self.update_dialog)
+            self._clear_update_dialog()
         if component == "klipperscreen":
-            GLib.timeout_add_seconds(2, self._screen.restart_ks)
+            self._screen.restart_ks()
         else:
-            GLib.timeout_add_seconds(
-                2, lambda: self._screen._ws.send_method(
-                    "machine.services.restart", {"service": "klipper"}) or False)
+            self._screen._ws.send_method(
+                "machine.services.restart", {"service": "klipper"})
         return False
 
     def back(self):
@@ -482,7 +570,8 @@ class MorePanel(ScreenPanel):
         elif option['type'] == "version":
             version = Gtk.Label(label=option.get('value', '?'))
             version.set_halign(Gtk.Align.END)
-            version.set_selectable(True)
+            version.set_selectable(False)
+            version.set_can_focus(False)
             version.set_max_width_chars(24)
             version.set_ellipsize(Pango.EllipsizeMode.END)
             version.set_tooltip_text(option.get('value', '?'))
@@ -491,6 +580,7 @@ class MorePanel(ScreenPanel):
             version_box.pack_start(version, False, False, 0)
             update_button = self._gtk.Button(label=_("Check"), style="transparent")
             update_button.set_size_request(110, -1)
+            update_button.set_can_focus(False)
             component = option.get("component")
             update_button.connect("clicked", self.on_software_update_button, component)
             version_box.pack_start(update_button, False, False, 0)

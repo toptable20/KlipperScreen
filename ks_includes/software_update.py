@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 import urllib.request
 import zipfile
@@ -30,21 +31,31 @@ class SoftwareUpdater:
             "~/.config/KlipperScreen/software_update_state.json")
 
     @staticmethod
-    def _request(url, max_bytes=None):
+    def _request(url, max_bytes=None, progress_callback=None, progress_stage="download"):
         request = urllib.request.Request(
             url,
             headers={"User-Agent": "KlipperScreen-Custom-Updater"},
         )
         with urllib.request.urlopen(request, timeout=20) as response:
-            if max_bytes is None:
-                return response.read()
             content_length = response.headers.get("Content-Length")
-            if content_length and int(content_length) > max_bytes:
+            total_size = int(content_length) if content_length else None
+            if max_bytes is not None and total_size and total_size > max_bytes:
                 raise RuntimeError("Downloaded update archive exceeds the size limit")
-            data = response.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                raise RuntimeError("Downloaded update archive exceeds the size limit")
-            return data
+            chunks = []
+            bytes_received = 0
+            while True:
+                chunk = response.read(64 * 1024)
+                if not chunk:
+                    break
+                bytes_received += len(chunk)
+                if max_bytes is not None and bytes_received > max_bytes:
+                    raise RuntimeError("Downloaded update archive exceeds the size limit")
+                chunks.append(chunk)
+                if progress_callback is not None:
+                    fraction = (min(bytes_received / total_size, 1.0)
+                                if total_size else None)
+                    progress_callback(progress_stage, fraction)
+            return b"".join(chunks)
 
     @staticmethod
     def _version_tuple(value):
@@ -105,8 +116,15 @@ class SoftwareUpdater:
                 "available": available,
                 "comparison": comparison,
                 "reason": reason,
+                "installed_commit": installed_commit,
                 "remote_commit": remote_commit,
             }
+            logging.info(
+                "Direct update comparison %s: version %s -> %s, reason=%s, "
+                "available=%s, installed_commit=%s, remote_commit=%s",
+                component, current, remote, reason, available,
+                (installed_commit or "?")[:12], (remote_commit or "?")[:12],
+            )
         return results
 
     def _load_state(self):
@@ -119,6 +137,7 @@ class SoftwareUpdater:
 
     def _save_component_state(self, component, version, commit):
         state = self._load_state()
+        previous_components = sorted(state)
         state[component] = {"version": version, "commit": commit}
         os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
         temporary_path = self.state_path + ".tmp"
@@ -126,6 +145,11 @@ class SoftwareUpdater:
             json.dump(state, state_file, indent=2)
             state_file.write("\n")
         os.replace(temporary_path, self.state_path)
+        logging.info(
+            "Saved update baseline for %s: version=%s commit=%s; "
+            "previous state components=%s",
+            component, version, commit[:12], previous_components,
+        )
 
     @staticmethod
     def _safe_destination(root, relative_path):
@@ -134,25 +158,47 @@ class SoftwareUpdater:
             raise RuntimeError("Update archive contains a path outside the install directory")
         return destination
 
-    def _download_archive(self, component):
+    def _download_archive(self, component, commit, progress_callback=None):
         repository = self.REPOSITORIES.get(component)
         if repository is None:
             raise ValueError("Unknown software component: %s" % component)
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+            raise ValueError("A full release branch commit SHA is required")
         url = "https://api.github.com/repos/%s/%s/zipball/%s" % (
-            self.OWNER, repository, self.BRANCH)
-        return self._request(url, self.MAX_ARCHIVE_SIZE)
+            self.OWNER, repository, commit)
+        return self._request(
+            url, self.MAX_ARCHIVE_SIZE, progress_callback, "download")
 
-    def install_update(self, component, install_path, expected_version):
+    def install_update(self, component, install_path, expected_version, expected_commit,
+                       progress_callback=None):
         repository = self.REPOSITORIES.get(component)
         if repository is None:
             raise ValueError("Unknown software component: %s" % component)
+        if not isinstance(expected_commit, str) or not re.fullmatch(
+                r"[0-9a-fA-F]{40}", expected_commit):
+            raise ValueError("A full release branch commit SHA is required")
         install_path = os.path.realpath(install_path)
         if not os.path.isdir(install_path):
             raise RuntimeError("Install directory does not exist: %s" % install_path)
         if component == "klipperscreen" and install_path != self.klipperscreen_path:
             raise RuntimeError("KlipperScreen install path changed; refusing to update")
 
-        archive_data = self._download_archive(component)
+        last_progress = {"stage": None, "percent": -1}
+
+        def report_progress(stage, fraction=None):
+            if progress_callback is None:
+                return
+            percent = int(fraction * 100) if fraction is not None else None
+            if (fraction is not None and stage == last_progress["stage"]
+                    and percent == last_progress["percent"]):
+                return
+            last_progress["stage"] = stage
+            last_progress["percent"] = percent
+            progress_callback(stage, fraction)
+
+        archive_data = self._download_archive(
+            component, expected_commit, report_progress)
+        report_progress("extract", 0.0)
         with tempfile.TemporaryDirectory(prefix="ks-update-") as temp_dir:
             archive_path = os.path.join(temp_dir, "source.zip")
             with open(archive_path, "wb") as archive_file:
@@ -163,16 +209,13 @@ class SoftwareUpdater:
             files = []
             expected_marker = "screen.py" if component == "klipperscreen" else os.path.join("klippy", "klippy.py")
             marker_found = False
-            archive_commit = None
             with zipfile.ZipFile(archive_path) as archive:
-                for member in archive.infolist():
+                members = archive.infolist()
+                total_members = max(len(members), 1)
+                for member_index, member in enumerate(members, start=1):
                     parts = member.filename.replace("\\", "/").split("/")
                     if len(parts) < 2 or ".." in parts or member.is_dir():
                         continue
-                    if archive_commit is None:
-                        root_match = re.search(r"-([0-9a-fA-F]{40})$", parts[0])
-                        if root_match:
-                            archive_commit = root_match.group(1).lower()
                     relative = parts[1:]
                     if not relative or any(part in self.PRESERVED_DIRS for part in relative):
                         continue
@@ -184,34 +227,52 @@ class SoftwareUpdater:
                     os.makedirs(os.path.dirname(stage_file), exist_ok=True)
                     with archive.open(member) as source, open(stage_file, "wb") as destination:
                         shutil.copyfileobj(source, destination)
-                    mode = (member.external_attr >> 16) & 0o777
+                    mode = stat.S_IMODE(member.external_attr >> 16)
                     if mode:
-                        os.chmod(stage_file, mode & 0o777)
-                    files.append((relative, stage_file))
+                        os.chmod(stage_file, mode)
+                    files.append((relative, stage_file, mode))
                     if os.path.join(*relative) == expected_marker:
                         marker_found = True
+                    report_progress("extract", member_index / total_members)
 
             if not marker_found:
                 raise RuntimeError("Downloaded archive is not the expected %s repository" % repository)
-            if archive_commit is None:
-                raise RuntimeError("Could not determine the downloaded release branch commit")
+            archive_commit = expected_commit.lower()
 
             backup_dir = os.path.join(temp_dir, "backup")
             os.makedirs(backup_dir)
             applied = []
             try:
-                for relative, stage_file in files:
+                report_progress("install", 0.0)
+                total_files = max(len(files), 1)
+                for file_index, (relative, stage_file, archive_mode) in enumerate(files, start=1):
                     destination = self._safe_destination(install_path, relative)
                     os.makedirs(os.path.dirname(destination), exist_ok=True)
                     backup_file = os.path.join(backup_dir, *relative)
                     existed = os.path.isfile(destination)
+                    existing_mode = (stat.S_IMODE(os.stat(destination).st_mode)
+                                     if existed else None)
                     if existed:
                         os.makedirs(os.path.dirname(backup_file), exist_ok=True)
                         shutil.copy2(destination, backup_file)
                     applied.append((destination, backup_file if existed else None))
                     replacement = destination + ".update-tmp"
                     shutil.copy2(stage_file, replacement)
+                    # Archive metadata can omit executable bits even when the
+                    # installed launcher was made executable by its installer.
+                    target_mode = existing_mode if existing_mode is not None else archive_mode
+                    if target_mode:
+                        os.chmod(replacement, target_mode)
                     os.replace(replacement, destination)
+                    report_progress("install", file_index / total_files)
+
+                if component == "klipperscreen":
+                    launcher = os.path.join(
+                        install_path, "scripts", "KlipperScreen-start.sh")
+                    if not os.path.isfile(launcher):
+                        raise RuntimeError("KlipperScreen service launcher is missing")
+                    launcher_mode = stat.S_IMODE(os.stat(launcher).st_mode)
+                    os.chmod(launcher, launcher_mode | stat.S_IXUSR)
 
                 version_path = os.path.join(self.klipperscreen_path, "software_versions.json")
                 with open(version_path, encoding="utf-8") as version_file:
@@ -226,6 +287,7 @@ class SoftwareUpdater:
                     version_file.write("\n")
                 os.replace(version_tmp, version_path)
                 self._save_component_state(component, expected_version, archive_commit)
+                report_progress("finalize", 1.0)
             except Exception:
                 for destination, backup_file in reversed(applied):
                     try:
