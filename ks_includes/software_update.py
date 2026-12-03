@@ -38,7 +38,7 @@ class SoftwareUpdater:
     def _request(url, max_bytes=None, progress_callback=None, progress_stage="download"):
         request = urllib.request.Request(
             url,
-            headers={"User-Agent": "KlipperScreen-Custom-Updater"},
+            headers={"User-Agent": "TopTable-KlipperScreen-Updater"},
         )
         with urllib.request.urlopen(request, timeout=20) as response:
             content_length = response.headers.get("Content-Length")
@@ -208,8 +208,14 @@ class SoftwareUpdater:
                 manifest = json.loads(manifest_file.read().decode("utf-8"))
         if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
             raise RuntimeError("Unsupported update manifest")
+        if manifest.get("vendor") != "TopTable":
+            raise RuntimeError("This ZIP is not a TopTable software package")
         if manifest.get("component") != expected_component:
             raise RuntimeError("The selected ZIP is for a different software component")
+        expected_product = ("TopTable KlipperScreen" if expected_component == "klipperscreen"
+                            else "TopTable Klipper")
+        if manifest.get("product_name") != expected_product:
+            raise RuntimeError("Update manifest has an unexpected product name")
         version = manifest.get("version")
         self._version_tuple(version)
         if not marker_found:
@@ -239,16 +245,13 @@ class SoftwareUpdater:
 
     def _usb_mount_points(self):
         mount_points = set()
-        removable_filesystems = {"vfat", "exfat", "ntfs", "ntfs3", "fuseblk"}
         try:
             with open("/proc/mounts", encoding="utf-8") as mounts_file:
                 for line in mounts_file:
                     fields = line.split()
                     if len(fields) < 2 or not fields[0].startswith("/dev/"):
                         continue
-                    fs_type = fields[2] if len(fields) > 2 else ""
-                    if (not self._is_removable_device(fields[0])
-                            and fs_type not in removable_filesystems):
+                    if not self._is_removable_device(fields[0]):
                         continue
                     mount_point = (fields[1].replace("\\040", " ")
                                    .replace("\\011", "\t")
@@ -295,24 +298,46 @@ class SoftwareUpdater:
         self.last_usb_mount_errors = []
         try:
             with open("/proc/mounts", encoding="utf-8") as mounts_file:
-                mounted_devices = {
-                    os.path.realpath(line.split()[0])
-                    for line in mounts_file if line.split()
-                }
+                mounted_sources = [line.split()[0] for line in mounts_file
+                                   if line.split() and line.split()[0].startswith("/dev/")]
         except OSError:
-            mounted_devices = set()
+            mounted_sources = []
         partitions = self._removable_partitions()
         if not partitions:
             logging.info("USB update scan: no removable partitions found")
             return
+        unmounted_partitions = []
+        for device in partitions:
+            try:
+                device_id = os.stat(device).st_rdev
+            except OSError:
+                device_id = None
+            mounted = False
+            for source in mounted_sources:
+                if os.path.realpath(device) == os.path.realpath(source):
+                    mounted = True
+                    break
+                try:
+                    if device_id is not None and os.stat(source).st_rdev == device_id:
+                        mounted = True
+                        break
+                except OSError:
+                    continue
+            if mounted:
+                logging.info("Removable partition is already mounted: %s", device)
+            else:
+                unmounted_partitions.append(device)
+        if not unmounted_partitions:
+            return
         udisksctl = shutil.which("udisksctl")
         if not udisksctl:
-            self.last_usb_mount_errors.append("udisksctl is not installed")
-            logging.warning("Removable USB detected, but udisksctl is unavailable")
+            self.last_usb_mount_errors.append(
+                "udisksctl is not installed; unmounted partitions: %s"
+                % ", ".join(unmounted_partitions))
+            logging.warning("Removable USB partitions are not mounted and udisksctl "
+                            "is unavailable: %s", unmounted_partitions)
             return
-        for device in partitions:
-            if os.path.realpath(device) in mounted_devices:
-                continue
+        for device in unmounted_partitions:
             try:
                 result = subprocess.run(
                     [udisksctl, "mount", "--block-device", device,
@@ -525,6 +550,14 @@ class SoftwareUpdater:
                         raise RuntimeError("KlipperScreen service launcher is missing")
                     launcher_mode = stat.S_IMODE(os.stat(launcher).st_mode)
                     os.chmod(launcher, launcher_mode | stat.S_IXUSR)
+                    with open(launcher, "rb") as launcher_file:
+                        launcher_contents = launcher_file.read()
+                    normalized_launcher = launcher_contents.replace(
+                        b"\r\n", b"\n").replace(b"\r", b"\n")
+                    if normalized_launcher != launcher_contents:
+                        with open(launcher, "wb") as launcher_file:
+                            launcher_file.write(normalized_launcher)
+                        os.chmod(launcher, launcher_mode | stat.S_IXUSR)
 
                 version_path = os.path.join(self.klipperscreen_path, "software_versions.json")
                 with open(version_path, encoding="utf-8") as version_file:

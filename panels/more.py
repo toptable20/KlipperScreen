@@ -84,13 +84,13 @@ class MorePanel(ScreenPanel):
 
         options.extend((
             {"klipperscreen_version": {
-                "name": _("KlipperScreen Version"),
+                "name": _("TopTable KlipperScreen Version"),
                 "type": "version",
                 "component": "klipperscreen",
                 "value": getattr(self._screen, "version", None) or "?",
             }},
             {"klipper_version": {
-                "name": _("Klipper Version"),
+                "name": _("TopTable Klipper Version"),
                 "type": "version",
                 "component": "klipper",
                 "value": getattr(self._printer, "software_version", "?") or "?",
@@ -330,12 +330,13 @@ class MorePanel(ScreenPanel):
             return
         if component == "klipper" and not self.klipper_path:
             self._screen.show_popup_message(
-                _("Klipper installation path is unavailable"), level=2)
+                _("TopTable Klipper installation path is unavailable"), level=2)
             return
 
         current = result["current"]
         remote = result["remote"]
-        component_name = "KlipperScreen" if component == "klipperscreen" else "Klipper"
+        component_name = ("TopTable KlipperScreen" if component == "klipperscreen"
+                          else "TopTable Klipper")
         if result["reason"] == "baseline_unknown":
             confirmation = _(
                 "The installed Git commit is unknown. Synchronize %(component)s "
@@ -358,7 +359,7 @@ class MorePanel(ScreenPanel):
                         else self.software_updater.klipperscreen_path)
         if component == "klipper" and not install_path:
             self._screen.show_popup_message(
-                _("Klipper installation path is unavailable"), level=2)
+                _("TopTable Klipper installation path is unavailable"), level=2)
             return
 
         packages = self.software_updater.find_usb_update_archives(component)
@@ -368,7 +369,7 @@ class MorePanel(ScreenPanel):
                 message = _("USB was detected but could not be mounted")
                 message += ":\n" + mount_errors[0]
             else:
-                message = _("No matching update ZIP found on USB")
+                message = _("No matching TopTable update ZIP found on USB")
             self._screen.show_popup_message(message, level=2)
             return
 
@@ -386,8 +387,7 @@ class MorePanel(ScreenPanel):
             row = Gtk.ListBoxRow()
             row.archive_path = package["path"]
             label = Gtk.Label(
-                label="%s  (%s)" % (os.path.basename(package["path"]),
-                                    manifest["version"]))
+                label="%s  %s" % (manifest["product_name"], manifest["version"]))
             label.set_halign(Gtk.Align.START)
             label.set_margin_start(12)
             label.set_margin_end(12)
@@ -416,7 +416,8 @@ class MorePanel(ScreenPanel):
             return
 
         manifest = self.software_updater.inspect_update_archive(archive_path, component)
-        component_name = "KlipperScreen" if component == "klipperscreen" else "Klipper"
+        component_name = ("TopTable KlipperScreen" if component == "klipperscreen"
+                          else "TopTable Klipper")
         confirmation = _("Install %(component)s version %(version)s from USB?") % {
             "component": component_name, "version": manifest["version"]}
         self._show_update_confirmation(
@@ -441,7 +442,7 @@ class MorePanel(ScreenPanel):
         self.update_dialog = self._gtk.Dialog(
             self._screen, buttons, content, self.confirm_software_update,
             component, version, commit, archive_path)
-        self.update_dialog.set_title(_("Software Update"))
+        self.update_dialog.set_title(_("TopTable Software Update"))
         self.update_dialog.connect("delete-event", self._update_dialog_delete_event)
 
     def _update_dialog_delete_event(self, _dialog, _event):
@@ -491,7 +492,8 @@ class MorePanel(ScreenPanel):
         if self.update_message_label is not None:
             self.update_message_label.set_text(
                 _("Updating %(component)s to %(version)s. Please wait.") % {
-                    "component": "KlipperScreen" if component == "klipperscreen" else "Klipper",
+                    "component": ("TopTable KlipperScreen" if component == "klipperscreen"
+                                  else "TopTable Klipper"),
                     "version": remote_version,
                 })
         self._set_update_progress("download", 0.0)
@@ -537,7 +539,8 @@ class MorePanel(ScreenPanel):
         if self.update_message_label is not None:
             self.update_message_label.set_text(
                 _("Updated %(component)s to %(version)s. Restarting...") % {
-                    "component": "KlipperScreen" if component == "klipperscreen" else "Klipper",
+                    "component": ("TopTable KlipperScreen" if component == "klipperscreen"
+                                  else "TopTable Klipper"),
                     "version": version,
                 })
         self._set_update_progress("finalize", 1.0)
@@ -665,7 +668,7 @@ class MorePanel(ScreenPanel):
             component = option.get("component")
             update_button.connect("clicked", self.on_software_update_button, component)
             version_box.pack_start(update_button, False, False, 0)
-            usb_button = self._gtk.Button(label="USB", style="transparent")
+            usb_button = self._gtk.Button(label=_("USB Update"), style="transparent")
             usb_button.set_size_request(72, -1)
             usb_button.set_can_focus(False)
             usb_button.connect("clicked", self.on_usb_update_button, component)
