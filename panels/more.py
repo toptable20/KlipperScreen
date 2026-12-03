@@ -1,13 +1,15 @@
 import gi
+import logging
+import os
+import threading
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Pango
+from gi.repository import Gtk, Pango, GLib
 
 from ks_includes.screen_panel import ScreenPanel
 from ks_includes.widgets.keypad import Keypad
 from ks_includes.widgets.keyboard import Keyboard
-
-import logging
+from ks_includes.software_update import SoftwareUpdater
 
 
 class NumpadKeypad(Keypad):
@@ -43,6 +45,22 @@ class MorePanel(ScreenPanel):
         super().__init__(screen, title)
         self.printers = self.settings = self.langs = {}
         self.version_labels = {}
+        self.update_buttons = {}
+        self.update_states = {}
+        self.update_check_error = None
+        self.update_options_dialog = None
+        self.update_options_component = None
+        self.update_options_label = None
+        self.update_selection_dialog = None
+        self.update_selection_label = None
+        self.klipper_path = None
+        self.update_checking = False
+        self.update_in_progress = False
+        self.update_dialog = None
+        self.update_message_label = None
+        self.update_progress_bar = None
+        self.software_updater = SoftwareUpdater(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.menu = ['settings_menu']
         options = [
             option for option in self._config.get_configurable_options()
@@ -70,18 +88,24 @@ class MorePanel(ScreenPanel):
                 "type": "camera_preview"
             }})
 
-        options.extend((
+        version_options = (
             {"klipperscreen_version": {
-                "name": _("KlipperScreen Version"),
+                "name": _("TopTable KlipperScreen Version"),
                 "type": "version",
+                "component": "klipperscreen",
                 "value": getattr(self._screen, "version", None) or "?",
             }},
             {"klipper_version": {
-                "name": _("Klipper Version"),
+                "name": _("TopTable Klipper Version"),
                 "type": "version",
+                "component": "klipper",
                 "value": getattr(self._printer, "software_version", "?") or "?",
             }},
-        ))
+            {"software_update": {
+                "name": _("TopTable Software Update"),
+                "type": "software_update",
+            }},
+        )
 
         ps = self._printer.get_stat("print_stats")
         self.remove_calibration = False
@@ -159,6 +183,11 @@ class MorePanel(ScreenPanel):
 
         self.on_detect_type_changed(detect_type)
 
+        # Keep the version rows and shared update action at the very bottom.
+        for version_option in version_options:
+            name = next(iter(version_option))
+            self.add_option('settings', self.settings, name, version_option[name])
+
         self.content.add(self.labels['settings_menu'])
 
     def on_detect_type_changed(self, new_detect_type):
@@ -198,6 +227,7 @@ class MorePanel(ScreenPanel):
             printer_info = self._screen.apiclient.get_printer_info()
             result = printer_info.get("result", {}) if printer_info else {}
             if isinstance(result, dict):
+                self.klipper_path = result.get("klipper_path") or None
                 response_version = result.get("software_version")
                 if response_version:
                     klipper_version = response_version
@@ -220,6 +250,486 @@ class MorePanel(ScreenPanel):
             if label is not None:
                 label.set_text(value)
                 label.set_tooltip_text(value)
+
+    def check_software_updates(self, _widget=None, component=None):
+        if self.update_checking or self.update_in_progress:
+            return
+        self.update_checking = True
+        if self.update_options_label is not None:
+            self.update_options_label.set_text(_("Checking for updates..."))
+        for button in self.update_buttons.values():
+            button.set_sensitive(False)
+
+        local_versions = {
+            "klipperscreen": str(getattr(self._screen, "version", "?") or "?"),
+            "klipper": str(getattr(self._printer, "software_version", "?") or "?"),
+        }
+        logging.info("Checking custom updates with local versions: %s", local_versions)
+
+        def check_worker():
+            try:
+                result = self.software_updater.check_updates(
+                    local_versions, [component] if component else None)
+                GLib.idle_add(self._software_updates_checked, result, None)
+            except Exception as exc:
+                logging.exception("Unable to check custom software updates")
+                GLib.idle_add(self._software_updates_checked, None, str(exc))
+
+        threading.Thread(target=check_worker, daemon=True).start()
+
+    def _software_updates_checked(self, results, error):
+        self.update_checking = False
+        self.update_check_error = error
+        if error:
+            logging.error("Custom update check failed: %s", error)
+            for button in self.update_buttons.values():
+                button.set_label(_("Update"))
+                button.set_sensitive(True)
+            for component in ("klipperscreen", "klipper"):
+                self.update_states[component] = None
+            self._refresh_update_options()
+            self._refresh_update_selection()
+            return False
+
+        self.update_states = results
+        for button in self.update_buttons.values():
+            button.set_label(_("Update"))
+            button.set_sensitive(True)
+        for component, result in results.items():
+            logging.info(
+                "Custom update result %s: current=%s remote=%s reason=%s "
+                "available=%s installed_commit=%s remote_commit=%s",
+                component, result["current"], result["remote"], result["reason"],
+                result["available"], result.get("installed_commit", "?"),
+                (result.get("remote_commit") or "?")[:12],
+            )
+            button = self.update_buttons.get(component)
+            if button is None:
+                continue
+            button.set_label(_("Update"))
+            button.set_sensitive(True)
+            if result["comparison"] != "ok":
+                logging.warning("Cannot compare %s versions: %s",
+                                component, result["comparison"])
+        self._refresh_update_options()
+        self._refresh_update_selection()
+        return False
+
+    def on_software_update_button(self, _widget, component):
+        if (self.update_in_progress or self.update_options_dialog is not None
+                or self.update_selection_dialog is not None):
+            return
+        if self._printer.state in ("printing", "paused", "heating", "busy") or self._printer.busy:
+            self._screen.show_popup_message(
+                _("Stop the print before updating software"), level=2)
+            return
+        self._show_update_selection()
+
+    def _show_update_selection(self):
+        self.update_selection_label = Gtk.Label(label=_("Checking for updates..."))
+        self.update_selection_label.set_line_wrap(True)
+        self.update_selection_label.set_margin_start(12)
+        self.update_selection_label.set_margin_end(12)
+        self.update_selection_label.set_margin_top(12)
+        self.update_selection_label.set_margin_bottom(12)
+        buttons = [
+            {"name": _("TopTable Klipper Version"), "response": Gtk.ResponseType.OK},
+            {"name": _("TopTable KlipperScreen Version"), "response": Gtk.ResponseType.APPLY},
+            {"name": _("Close"), "response": Gtk.ResponseType.CANCEL},
+        ]
+        self.update_selection_dialog = self._gtk.Dialog(
+            self._screen, buttons, self.update_selection_label,
+            self._update_component_selected)
+        self.update_selection_dialog.set_title(_("TopTable Software Update"))
+        self.update_selection_dialog.connect(
+            "delete-event", self._update_selection_delete_event)
+        self.update_check_error = None
+        self.update_states = {"klipperscreen": None, "klipper": None}
+        self.check_software_updates()
+
+    def _update_selection_delete_event(self, dialog, _event):
+        self._gtk.remove_dialog(dialog)
+        self.update_selection_dialog = None
+        self.update_selection_label = None
+        return True
+
+    def _refresh_update_selection(self):
+        label = self.update_selection_label
+        if label is None:
+            return
+        if self.update_checking:
+            status = _("Checking for updates...")
+            label.set_text("%s: %s\n%s: %s" % (
+                _("TopTable Klipper Version"), status,
+                _("TopTable KlipperScreen Version"), status))
+            return
+        label.set_text("%s: %s\n%s: %s" % (
+            _("TopTable Klipper Version"), self._format_update_status("klipper"),
+            _("TopTable KlipperScreen Version"),
+            self._format_update_status("klipperscreen")))
+
+    def _update_component_selected(self, dialog, response_id):
+        if response_id == Gtk.ResponseType.CANCEL or response_id == Gtk.ResponseType.DELETE_EVENT:
+            self._gtk.remove_dialog(dialog)
+            self.update_selection_dialog = None
+            self.update_selection_label = None
+            return
+        component = ("klipper" if response_id == Gtk.ResponseType.OK
+                     else "klipperscreen" if response_id == Gtk.ResponseType.APPLY
+                     else None)
+        if component is None or self.update_checking:
+            return
+        if component == "klipper" and not self.klipper_path:
+            self._screen.show_popup_message(
+                _("TopTable Klipper installation path is unavailable"), level=2)
+            self._gtk.remove_dialog(dialog)
+            self.update_selection_dialog = None
+            self.update_selection_label = None
+            return
+        self._gtk.remove_dialog(dialog)
+        self.update_selection_dialog = None
+        self.update_selection_label = None
+        self._show_update_options(component, check_updates=False)
+
+    def _show_update_options(self, component, check_updates=True):
+        self.update_options_component = component
+        self.update_options_label = Gtk.Label(label=_("Checking for updates..."))
+        self.update_options_label.set_line_wrap(True)
+        self.update_options_label.set_margin_start(12)
+        self.update_options_label.set_margin_end(12)
+        self.update_options_label.set_margin_top(12)
+        self.update_options_label.set_margin_bottom(12)
+        buttons = [
+            {"name": _("Wi-Fi Update"), "response": Gtk.ResponseType.OK},
+            {"name": _("USB Update"), "response": Gtk.ResponseType.APPLY},
+            {"name": _("Close"), "response": Gtk.ResponseType.CANCEL},
+        ]
+        self.update_options_dialog = self._gtk.Dialog(
+            self._screen, buttons, self.update_options_label,
+            self._update_method_selected, component)
+        self.update_options_dialog.set_title(_("TopTable Software Update"))
+        self.update_options_dialog.connect("delete-event", self._update_options_delete_event)
+        if check_updates:
+            self.update_check_error = None
+            self.update_states[component] = None
+            self.check_software_updates(component=component)
+        else:
+            self._refresh_update_options()
+
+    def _update_options_delete_event(self, _dialog, _event):
+        self._gtk.remove_dialog(_dialog)
+        self._clear_update_options()
+        return True
+
+    def _clear_update_options(self):
+        self.update_options_dialog = None
+        self.update_options_component = None
+        self.update_options_label = None
+
+    def _refresh_update_options(self):
+        component = self.update_options_component
+        label = self.update_options_label
+        if component is None or label is None:
+            return
+        if self.update_checking:
+            label.set_text(_("Checking for updates..."))
+            return
+        if self.update_check_error:
+            label.set_text(
+                _("Online update check unavailable. Check the network connection or use USB."))
+            return
+        label.set_text(self._format_update_status(component))
+
+    def _format_update_status(self, component):
+        if self.update_checking:
+            return _("Checking for updates...")
+        if self.update_check_error:
+            return _("Online update check unavailable. Check the network connection or use USB.")
+        result = self.update_states.get(component)
+        if result is None or result.get("comparison") != "ok":
+            return _("Unable to determine the installed or available version.")
+        elif result["available"]:
+            return _("Update available: %(current)s → %(remote)s") % {
+                "current": result["current"], "remote": result["remote"]}
+        elif result["reason"] == "remote_version_older":
+            return _("The installed version is newer than the online version.")
+        else:
+            return _("The installed version is up to date.")
+
+    def _update_method_selected(self, dialog, response_id, component):
+        if response_id == Gtk.ResponseType.CANCEL or response_id == Gtk.ResponseType.DELETE_EVENT:
+            self._gtk.remove_dialog(dialog)
+            self._clear_update_options()
+            return
+        if response_id == Gtk.ResponseType.APPLY:
+            self._gtk.remove_dialog(dialog)
+            self._clear_update_options()
+            self.on_usb_update_button(None, component)
+            return
+        if response_id != Gtk.ResponseType.OK:
+            return
+        if self.update_checking:
+            return
+        if self.update_check_error or self.update_states.get(component) is None:
+            self.update_check_error = None
+            self.update_states[component] = None
+            if self.update_options_label is not None:
+                self.update_options_label.set_text(_("Checking for updates..."))
+            self.check_software_updates(component=component)
+            return
+        result = self.update_states[component]
+        if result.get("comparison") != "ok":
+            self._refresh_update_options()
+            return
+        if not result["available"]:
+            self._refresh_update_options()
+            return
+        self._gtk.remove_dialog(dialog)
+        self._clear_update_options()
+        if self._printer.state in ("printing", "paused", "heating", "busy") or self._printer.busy:
+            self._screen.show_popup_message(
+                _("Stop the print before updating software"), level=2)
+            return
+        self._start_online_update(component, result)
+
+    def _start_online_update(self, component, result):
+        current = result["current"]
+        remote = result["remote"]
+        component_name = ("TopTable KlipperScreen" if component == "klipperscreen"
+                          else "TopTable Klipper")
+        if result["reason"] == "baseline_unknown":
+            confirmation = _(
+                "The installed Git commit is unknown. Synchronize %(component)s "
+                "with the release branch at version %(version)s?") % {
+                    "component": component_name, "version": remote}
+        else:
+            confirmation = _("Update %(component)s from %(current)s to %(remote)s?") % {
+                "component": component_name, "current": current, "remote": remote}
+        self._show_update_confirmation(
+            component, remote, result["remote_commit"], confirmation)
+
+    def on_usb_update_button(self, _widget, component):
+        if self.update_checking or self.update_in_progress:
+            return
+        if self._printer.state in ("printing", "paused", "heating", "busy") or self._printer.busy:
+            self._screen.show_popup_message(
+                _("Stop the print before updating software"), level=2)
+            return
+        install_path = (self.klipper_path if component == "klipper"
+                        else self.software_updater.klipperscreen_path)
+        if component == "klipper" and not install_path:
+            self._screen.show_popup_message(
+                _("TopTable Klipper installation path is unavailable"), level=2)
+            return
+
+        packages = self.software_updater.find_usb_update_archives(component)
+        if not packages:
+            mount_errors = getattr(self.software_updater, "last_usb_mount_errors", [])
+            if mount_errors:
+                message = _("USB was detected but could not be mounted")
+                message += ":\n" + mount_errors[0]
+            else:
+                message = _("No matching TopTable update ZIP found on USB")
+            self._screen.show_popup_message(message, level=2)
+            return
+
+        dialog = Gtk.Dialog(
+            title=_("Select update ZIP"), transient_for=self._screen,
+            flags=Gtk.DialogFlags.MODAL)
+        dialog.set_default_size(640, 380)
+        dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(_("Open"), Gtk.ResponseType.OK)
+        package_list = Gtk.ListBox()
+        package_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        package_rows = []
+        for package in packages:
+            manifest = package["manifest"]
+            row = Gtk.ListBoxRow()
+            row.archive_path = package["path"]
+            label = Gtk.Label(
+                label="%s  %s" % (manifest["product_name"], manifest["version"]))
+            label.set_halign(Gtk.Align.START)
+            label.set_margin_start(12)
+            label.set_margin_end(12)
+            label.set_margin_top(10)
+            label.set_margin_bottom(10)
+            label.set_tooltip_text(package["path"])
+            row.add(label)
+            package_list.add(row)
+            package_rows.append(row)
+        package_list.select_row(package_rows[0])
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(package_list)
+        scroll.set_margin_start(12)
+        scroll.set_margin_end(12)
+        scroll.set_margin_top(12)
+        scroll.set_margin_bottom(12)
+        dialog.get_content_area().pack_start(scroll, True, True, 0)
+        dialog.show_all()
+        response = dialog.run()
+        selected_row = package_list.get_selected_row()
+        archive_path = (selected_row.archive_path
+                        if response == Gtk.ResponseType.OK and selected_row else None)
+        dialog.destroy()
+        if archive_path is None:
+            return
+
+        manifest = self.software_updater.inspect_update_archive(archive_path, component)
+        component_name = ("TopTable KlipperScreen" if component == "klipperscreen"
+                          else "TopTable Klipper")
+        confirmation = _("Install %(component)s version %(version)s from USB?") % {
+            "component": component_name, "version": manifest["version"]}
+        self._show_update_confirmation(
+            component, manifest["version"], None, confirmation, archive_path)
+
+    def _show_update_confirmation(self, component, version, commit, confirmation,
+                                  archive_path=None):
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.update_message_label = Gtk.Label(label=confirmation)
+        self.update_message_label.set_line_wrap(True)
+        self.update_message_label.set_margin_start(12)
+        self.update_message_label.set_margin_end(12)
+        self.update_progress_bar = Gtk.ProgressBar()
+        self.update_progress_bar.set_show_text(True)
+        self.update_progress_bar.set_text(_("Waiting"))
+        content.pack_start(self.update_message_label, True, True, 0)
+        content.pack_start(self.update_progress_bar, False, False, 0)
+        buttons = [
+            {"name": _("Update"), "response": Gtk.ResponseType.OK},
+            {"name": _("Cancel"), "response": Gtk.ResponseType.CANCEL},
+        ]
+        self.update_dialog = self._gtk.Dialog(
+            self._screen, buttons, content, self.confirm_software_update,
+            component, version, commit, archive_path)
+        self.update_dialog.set_title(_("TopTable Software Update"))
+        self.update_dialog.connect("delete-event", self._update_dialog_delete_event)
+
+    def _update_dialog_delete_event(self, _dialog, _event):
+        return self.update_in_progress
+
+    def _set_update_progress(self, stage, fraction):
+        if self.update_progress_bar is None:
+            return False
+        stage_labels = {
+            "download": _("Downloading update"),
+            "extract": _("Preparing update files"),
+            "install": _("Installing update files"),
+            "finalize": _("Finishing update"),
+        }
+        label = stage_labels.get(stage, stage)
+        if fraction is None:
+            self.update_progress_bar.pulse()
+            self.update_progress_bar.set_text(label)
+        else:
+            fraction = max(0.0, min(1.0, fraction))
+            self.update_progress_bar.set_fraction(fraction)
+            self.update_progress_bar.set_text("%s — %d%%" % (label, int(fraction * 100)))
+        return False
+
+    def confirm_software_update(self, dialog, response_id, component,
+                                remote_version, remote_commit, archive_path=None):
+        if response_id != Gtk.ResponseType.OK:
+            self._gtk.remove_dialog(dialog)
+            self._clear_update_dialog()
+            return
+        if component == "klipper":
+            install_path = self.klipper_path
+        else:
+            install_path = self.software_updater.klipperscreen_path
+        if not install_path:
+            self._screen.show_popup_message(
+                _("Software installation path is unavailable"), level=2)
+            return
+
+        self.update_in_progress = True
+        for button in self.update_buttons.values():
+            button.set_sensitive(False)
+        for response in (Gtk.ResponseType.OK, Gtk.ResponseType.CANCEL):
+            action_button = dialog.get_widget_for_response(response)
+            if action_button is not None:
+                action_button.set_sensitive(False)
+        if self.update_message_label is not None:
+            self.update_message_label.set_text(
+                _("Updating %(component)s to %(version)s. Please wait.") % {
+                    "component": ("TopTable KlipperScreen" if component == "klipperscreen"
+                                  else "TopTable Klipper"),
+                    "version": remote_version,
+                })
+        self._set_update_progress("download", 0.0)
+
+        def update_worker():
+            try:
+                result = self.software_updater.install_update(
+                    component, install_path, remote_version, remote_commit,
+                    lambda stage, fraction: GLib.idle_add(
+                        self._set_update_progress, stage, fraction),
+                    source_archive_path=archive_path)
+                GLib.idle_add(self._software_update_finished, result, None)
+            except Exception as exc:
+                logging.exception("Failed to install %s update", component)
+                GLib.idle_add(self._software_update_finished, None, str(exc))
+
+        threading.Thread(target=update_worker, daemon=True).start()
+
+    def _software_update_finished(self, result, error):
+        if error:
+            self.update_in_progress = False
+            logging.error("Software update failed: %s", error)
+            for button in self.update_buttons.values():
+                button.set_sensitive(True)
+            if self.update_message_label is not None:
+                self.update_message_label.set_text(
+                    _("Software update failed") + ":\n" + error)
+            if self.update_progress_bar is not None:
+                self.update_progress_bar.set_fraction(0.0)
+                self.update_progress_bar.set_text(_("Failed"))
+            if self.update_dialog is not None:
+                update_button = self.update_dialog.get_widget_for_response(Gtk.ResponseType.OK)
+                close_button = self.update_dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)
+                if update_button is not None:
+                    update_button.hide()
+                if close_button is not None:
+                    close_button.set_label(_("Close"))
+                    close_button.set_sensitive(True)
+            return False
+
+        component = result["component"]
+        version = result["version"]
+        if self.update_message_label is not None:
+            self.update_message_label.set_text(
+                _("Updated %(component)s to %(version)s. Restarting...") % {
+                    "component": ("TopTable KlipperScreen" if component == "klipperscreen"
+                                  else "TopTable Klipper"),
+                    "version": version,
+                })
+        self._set_update_progress("finalize", 1.0)
+        if self.update_dialog is not None:
+            cancel_button = self.update_dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)
+            update_button = self.update_dialog.get_widget_for_response(Gtk.ResponseType.OK)
+            if cancel_button is not None:
+                cancel_button.hide()
+            if update_button is not None:
+                update_button.hide()
+        GLib.timeout_add_seconds(2, self._restart_after_software_update, component)
+        return False
+
+    def _clear_update_dialog(self):
+        self.update_dialog = None
+        self.update_message_label = None
+        self.update_progress_bar = None
+
+    def _restart_after_software_update(self, component):
+        self.update_in_progress = False
+        if self.update_dialog is not None:
+            self._gtk.remove_dialog(self.update_dialog)
+            self._clear_update_dialog()
+        if component == "klipperscreen":
+            self._screen.restart_ks()
+        else:
+            self._screen._ws.send_method(
+                "machine.services.restart", {"service": "klipper"})
+        return False
 
     def back(self):
         if len(self.menu) > 1:
@@ -304,12 +814,25 @@ class MorePanel(ScreenPanel):
         elif option['type'] == "version":
             version = Gtk.Label(label=option.get('value', '?'))
             version.set_halign(Gtk.Align.END)
-            version.set_selectable(True)
+            version.set_selectable(False)
+            version.set_can_focus(False)
             version.set_max_width_chars(24)
             version.set_ellipsize(Pango.EllipsizeMode.END)
             version.set_tooltip_text(option.get('value', '?'))
             dev.add(version)
             self.version_labels[opt_name] = version
+        elif option['type'] == "software_update":
+            dev.set_margin_top(8)
+            dev.set_margin_bottom(8)
+            update_button = self._gtk.Button(label=_("Update"), style="camtest-button")
+            update_button.set_size_request(180, 48)
+            update_button.set_hexpand(False)
+            update_button.set_vexpand(False)
+            update_button.set_halign(Gtk.Align.END)
+            update_button.set_can_focus(False)
+            update_button.connect("clicked", self.on_software_update_button, None)
+            dev.add(update_button)
+            self.update_buttons["all"] = update_button
         elif option['type'] == "printer":
             box = Gtk.Box()
             box.set_vexpand(False)
@@ -364,7 +887,9 @@ class MorePanel(ScreenPanel):
             "mesh_point",
             "purge_period"
         ]
-        version_options = ["klipperscreen_version", "klipper_version"]
+        version_options = [
+            "klipperscreen_version", "klipper_version", "software_update"
+        ]
 
         opts = sorted(list(opt_array), key=lambda x: (
             priority_list.index(x) if x in priority_list

@@ -3,10 +3,9 @@ msgstr ""
 "Project-Id-Version: KlipperScreen\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2024-11-26 12:31-0300\n"
-"PO-Revision-Date: 2026-11-12 10:25+0900\n"
+"PO-Revision-Date: 2026-12-03 15:20+0900\n"
 "Last-Translator: ElectricalBoy <15651807+ElectricalBoy@users.noreply.github.com>\n"
-"Language-Team: Korean <https://hosted.weblate.org/projects/klipperscreen/klipperscreen/"
-"ko/>\n"
+"Language-Team: Korean <https://hosted.weblate.org/projects/klipperscreen/klipperscreen/ko/>\n"
 "Language: ko\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -589,7 +588,7 @@ msgstr "푸드잉크 장착"
 msgid "Lock"
 msgstr ""
 
-msgid "Lost Connection to Moonraker"
+msgid "Lost Connection to Moonraker."
 msgstr "서버와 연결이 끊어졌습니다."
 
 msgid "Lower Nozzle"
@@ -1276,6 +1275,132 @@ msgstr "앙금"
 
 msgid "Chocolate"
 msgstr "초콜릿"
+
+msgid "Camera Test Preview"
+msgstr "카메라 테스트 미리보기"
+
+msgid "Checking for updates..."
+msgstr "업데이트 확인 중..."
+
+msgid "Checking"
+msgstr "확인 중"
+
+msgid "Check"
+msgstr "확인"
+
+msgid "Downloading update"
+msgstr "업데이트 다운로드 중"
+
+msgid "Failed"
+msgstr "실패"
+
+msgid "Finishing update"
+msgstr "업데이트 마무리 중"
+
+#, python-format
+msgid "Install %(component)s version %(version)s from USB?"
+msgstr "USB에서 %(component)s %(version)s 버전을 설치할까요?"
+
+msgid "Installing update files"
+msgstr "업데이트 파일 설치 중"
+
+msgid "Latest"
+msgstr "최신 버전"
+
+msgid "Local newer"
+msgstr "설치된 버전이 더 최신"
+
+msgid "No matching TopTable update ZIP found on USB."
+msgstr "USB에서 일치하는 TopTable 업데이트 ZIP을 찾지 못했습니다."
+
+msgid "Online update check unavailable. Check the network connection or use USB."
+msgstr "온라인 업데이트를 확인할 수 없습니다. 네트워크 연결을 확인하거나 USB 업데이트를 사용하세요."
+
+msgid "Open"
+msgstr "열기"
+
+msgid "Preparing update files"
+msgstr "업데이트 파일 준비 중"
+
+msgid "Select update ZIP"
+msgstr "업데이트 ZIP 선택"
+
+msgid "Software installation path is unavailable."
+msgstr "소프트웨어 설치 경로를 찾을 수 없습니다."
+
+msgid "Software update failed"
+msgstr "소프트웨어 업데이트 실패"
+
+msgid "Stop the print before updating software."
+msgstr "소프트웨어 업데이트 전에 출력을 중지하세요."
+
+msgid "Sync"
+msgstr "동기화"
+
+msgid "The installed commit is unknown; sync once to establish it."
+msgstr "설치된 Git 커밋을 알 수 없습니다. 기준 커밋을 설정하려면 한 번 동기화하세요."
+
+#, python-format
+msgid "The installed Git commit is unknown. Synchronize %(component)s with the release branch at version %(version)s?"
+msgstr "설치된 Git 커밋을 알 수 없습니다. %(component)s을(를) %(version)s 버전의 release 브랜치와 동기화할까요?"
+
+msgid "TopTable Klipper installation path is unavailable."
+msgstr "TopTable Klipper 설치 경로를 찾을 수 없습니다."
+
+#, python-format
+msgid "Update available: %(current)s → %(remote)s"
+msgstr "업데이트할 수 있습니다: %(current)s → %(remote)s"
+
+msgid "TopTable Klipper Version"
+msgstr "TopTable Klipper 버전"
+
+msgid "TopTable KlipperScreen Version"
+msgstr "TopTable KlipperScreen 버전"
+
+msgid "TopTable Software Update"
+msgstr "TopTable 소프트웨어 업데이트"
+
+msgid "Unable to check for updates."
+msgstr "업데이트를 확인할 수 없습니다."
+
+#, python-format
+msgid "Update %(component)s from %(current)s to %(remote)s?"
+msgstr "%(component)s을(를) %(current)s에서 %(remote)s(으)로 업데이트할까요?"
+
+#, python-format
+msgid "Updated %(component)s to %(version)s. Restarting..."
+msgstr "%(component)s을(를) %(version)s 버전으로 업데이트했습니다. 재시작 중입니다..."
+
+#, python-format
+msgid "Updating %(component)s to %(version)s. Please wait."
+msgstr "%(component)s을(를) %(version)s 버전으로 업데이트 중입니다. 잠시 기다려 주세요."
+
+msgid "USB Update"
+msgstr "USB 업데이트"
+
+msgid "Unable to determine the installed or available version."
+msgstr "설치된 버전 또는 최신 버전을 확인할 수 없습니다."
+
+msgid "USB was detected but could not be mounted."
+msgstr "USB 장치는 감지했지만 마운트하지 못했습니다."
+
+msgid "Unstructured Preview"
+msgstr "비정형 대상 미리보기"
+
+msgid "Version unknown"
+msgstr "버전 확인 불가"
+
+msgid "The installed version is newer than the online version."
+msgstr "설치된 버전이 온라인 버전보다 최신입니다."
+
+msgid "The installed version is up to date."
+msgstr "최신 버전이 설치되어 있습니다."
+
+msgid "Wi-Fi Update"
+msgstr "Wi-Fi 업데이트"
+
+msgid "Waiting"
+msgstr "대기 중"
 
 #~ msgid "Actions"
 #~ msgstr "툴 헤드 제어"
