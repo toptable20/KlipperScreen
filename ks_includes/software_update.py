@@ -68,12 +68,14 @@ class SoftwareUpdater:
         parts = [int(part) for part in value.lstrip("v").split(".")]
         return tuple((parts + [0, 0, 0])[:3])
 
-    def check_updates(self, local_versions):
+    def check_updates(self, local_versions, components=None):
         payload = self._request(self.VERSION_URL)
         remote_versions = json.loads(payload.decode("utf-8"))
         state = self._load_state()
         results = {}
         for component, repository in self.REPOSITORIES.items():
+            if components is not None and component not in components:
+                continue
             current = str(local_versions.get(component) or "?")
             remote = str(remote_versions.get(component) or "?")
             try:
